@@ -1,25 +1,32 @@
 // Compare the indexed and procedural geometry and independently rasterize
 // visibility with/without the rejection list at 160 x 120 sample centers.
+// Set CL=/DFULL_DEPTH for an exhaustive 640 x 480 depth comparison.
 #define main probe_main
 #include "../src/probe.cpp"
 #undef main
 namespace Vault {
-static float depth[120][160],reference[120][160];
+#ifdef FULL_DEPTH
+enum { sampleStep=1 };
+#else
+enum { sampleStep=4 };
+#endif
+enum { sampleW=640/sampleStep, sampleH=480/sampleStep };
+static float depth[sampleH][sampleW],reference[sampleH][sampleW];
 static int counts[28];
 static C3D_VTCF baseline[28][12288];
 static void raster(){
     int y,x;
-    for(y=0;y<120;y++)for(x=0;x<160;x++)depth[y][x]=65535;
+    for(y=0;y<sampleH;y++)for(x=0;x<sampleW;x++)depth[y][x]=65535;
     for(int m=0;m<28;m++){
         if(m==5||m==6||m==13||m==26)continue;
         for(int i=0;i<count[m];i+=3){
             C3D_VTCF *v=list[m]+i;
             float a=v[1].x-v[0].x,b=v[1].y-v[0].y,c=v[2].x-v[0].x,d=v[2].y-v[0].y;
             float det=a*d-b*c;if(fabs(det)<.01)continue;
-            int l=int(min(v[0].x,min(v[1].x,v[2].x))*.25f),r=int(max(v[0].x,max(v[1].x,v[2].x))*.25f);
-            int t=int(min(v[0].y,min(v[1].y,v[2].y))*.25f),bot=int(max(v[0].y,max(v[1].y,v[2].y))*.25f);
-            for(y=t;y<=bot&&y<120;y++)for(x=l;x<=r&&x<160;x++){
-                float dx=4*x+2-v[0].x,dy=4*y+2-v[0].y;
+            int l=int(min(v[0].x,min(v[1].x,v[2].x))/sampleStep),r=int(max(v[0].x,max(v[1].x,v[2].x))/sampleStep);
+            int t=int(min(v[0].y,min(v[1].y,v[2].y))/sampleStep),bot=int(max(v[0].y,max(v[1].y,v[2].y))/sampleStep);
+            for(y=max(0,t);y<=bot&&y<sampleH;y++)for(x=max(0,l);x<=r&&x<sampleW;x++){
+                float dx=sampleStep*(x+.5f)-v[0].x,dy=sampleStep*(y+.5f)-v[0].y;
                 float u=(dx*d-dy*c)/det,w=(dy*a-dx*b)/det;
                 if(u>=0&&w>=0&&u+w<=1){
                     float z=v[0].z+u*(v[1].z-v[0].z)+w*(v[2].z-v[0].z);

@@ -15,7 +15,7 @@
 #include <float.h>
 #include "model.h"
 
-#define VERSION "solbench-1.8"
+#define VERSION "solbench-1.8-dev"
 #include "../build/identity.h"
 #ifdef PROBE_MOCK
 #define ATI_DLL "probemock.dll"
@@ -740,7 +740,7 @@ static int emitCachedFace(const Surface &f){
     unsigned col=f.tint;
     float cr=(float)((col>>16)&255),cg=(float)((col>>8)&255),cb=(float)(col&255);
     int lit=(m!=6&&m!=7&&m!=10&&m!=5&&m!=13&&m!=26&&m!=24&&m!=27);
-    C3D_VTCF projFast[4];
+    C3D_VTCF *projFast=list[m]+count[m];
     int h;
     if(cpu){
         cpu->faces++;cpuPart(3);
@@ -781,10 +781,18 @@ static int emitCachedFace(const Surface &f){
 #endif
     if((tune&OCC)&&hidden(projFast,4,m)){if(cpu)cpuPart(0);fastFaces++;return 1;}
     float eps=.45f*(width*height/307200.0f);
+    int mask=0;
     for(h=2;h<4;++h){
         float area=(projFast[h-1].x-projFast[0].x)*(projFast[h].y-projFast[0].y)-(projFast[h-1].y-projFast[0].y)*(projFast[h].x-projFast[0].x);
-        if(area>-eps&&area<eps)continue;
-        C3D_VTCF *v=list[m]+count[m];v[0]=projFast[0];v[1]=projFast[h-1];v[2]=projFast[h];count[m]+=3;
+        if(area<=-eps||area>=eps)mask|=1<<(h-2);
+    }
+    // Expand the projected quad in place, after both area tests.
+    if(mask==3){
+        projFast[5]=projFast[3];projFast[4]=projFast[2];projFast[3]=projFast[0];
+        count[m]+=6;
+    }else if(mask){
+        if(mask==2){projFast[1]=projFast[2];projFast[2]=projFast[3];}
+        count[m]+=3;
     }
     if(cpu)cpuPart(0);
     fastFaces++;
@@ -1220,7 +1228,7 @@ static void cachedWorld(){
         int code=route.step[i];
         if((code&32768)&&diagnostic!=NO_PVS){culled++;continue;}
         const Surface &f=route.face[code&32767];
-        V a=route.point[f.index[0]].world,b=route.point[f.index[1]].world;
+        const V &a=route.point[f.index[0]].world,&b=route.point[f.index[1]].world;
         switch(f.material){
             case 50:glow(a,b.x,b.y,f.tint);break;
             case 51:silk(a.x,a.y,a.z,b.x);break;

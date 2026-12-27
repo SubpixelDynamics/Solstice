@@ -22,7 +22,18 @@ static WORD add(V v){
     p.sinZ=S(v.z*1.35f);p.cosZ=C(v.z*1.35f);
     points[h]=++route.points;return WORD(route.points-1);
 }
+static int depthPass;
 static void recordFace(int m,V a,V b,V c,V d,unsigned col,float us,float vs,float du,float dv){
+    // Build coverage from all static faces before testing visibility.
+    // Dynamic calls are recorded only in the second pass.
+    if(depthPass){
+        if(m<28){
+            compiling=0;
+            face(m,a,b,c,d,col,us,vs,du,dv);
+            compiling=1;
+        }
+        return;
+    }
     Surface f={{add(a),add(b),add(c),add(d)},m,col,us,vs,du,dv};
     unsigned h=key(&f,sizeof(f))&32767;
     while(hashes[h]&&memcmp(&f,&route.face[hashes[h]-1],sizeof(f)))h=(h+1)&32767;
@@ -50,7 +61,10 @@ static int compile(){
             clockT=k<630?k/629.f:k<702?(k-630)/71.f:(k-702+.4f)/8;
             travel();memset(count,0,sizeof(count));blockCount=0;
             route.start[extended][k]=route.steps;
-            memset(covered,0,sizeof(covered));world();skyMask(k);
+            memset(covered,0,sizeof(covered));
+            depthPass=1;world();
+            memset(count,0,sizeof(count));blockCount=0;
+            depthPass=0;world();skyMask(k);
         }
         route.start[extended][710]=route.steps;
     }
