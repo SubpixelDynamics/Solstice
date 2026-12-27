@@ -239,7 +239,7 @@ static int bindTarget(void)
     r.left=r.top=0;r.right=width;r.bottom=height;
     return state(C3D_ERS_SURF_DRAW_PTR,&dev.drawPtr)&&val(C3D_ERS_SURF_DRAW_PITCH,dev.pitch)&&val(C3D_ERS_SURF_DRAW_PF,dev.displayFormat)&&state(C3D_ERS_SURF_VPORT,&r);
 }
-static int useFill;
+static int useFill,syncZClear;
 static int depthClear(int method)
 {
     DDSURFACEDESC d;DDBLTFX fx;HRESULT hr;unsigned bytes;
@@ -253,7 +253,7 @@ static int depthClear(int method)
         memset(&fx,0,sizeof(fx));fx.dwSize=sizeof(fx);fx.dwFillDepth=65535;
         hr=dev.z->lpVtbl->Blt(dev.z,NULL,NULL,NULL,DDBLT_DEPTHFILL|DDBLT_WAIT,&fx);
         if(hr!=DD_OK)return error("depth DDraw fill (no fallback)",hr);
-        if(dev.zVerified&&dev.zPitch==dev.pitch)
+        if(!syncZClear&&dev.zVerified&&dev.zPitch==dev.pitch)
             return state(C3D_ERS_SURF_Z_PTR,&dev.zPtr)&&val(C3D_ERS_SURF_Z_PITCH,dev.pitch);
     }
     if(!lockSurface(dev.z,&d))return 0;
@@ -654,7 +654,11 @@ static V camera(V a){
     V p=a-eye;
     return V(R.x*p.x+R.y*p.y+R.z*p.z,U.x*p.x+U.y*p.y+U.z*p.z,F.x*p.x+F.y*p.y+F.z*p.z);
 }
+#ifdef ROUTE_COMPILER
+static float clamp(float a){return a<0?0:a>1?1:a;}
+#else
 static inline float clamp(float a){return a<0?0:a>1?1:a;}
+#endif
 // Distances for ornaments use the entire group, not the individual triangles.
 static inline float reach(float distance,float start,float end){
     float v=clamp((end-distance)/(end-start));
@@ -704,25 +708,28 @@ static int hidden(const C3D_VTCF *v,int n,int m){
     }
     return 0;
 }
-static inline void project(C3D_VTCF &v,V p,float w,const Point &q){
+static void project(C3D_VTCF &v,V p,float w,const Point &q){
         v.x=width*clamp(.5f+(382.0f/640)*p.x*w);v.y=height*clamp(.5f-(382.0f/480)*p.y*w);
         v.z=63500-34500*w;v.w=.5f*w;v.s=q.u*v.w;v.t=q.v*v.w;
 }
 #include "route.h"
 static float emission=1;
+static int fastFaces,fallbackFaces;
 static int emitCachedFace(const Surface &f){
+    if(cpu)cpuPart(1);
     const Cached *cv0=cachedIndex(f.index[0]),*cv1=cachedIndex(f.index[1]);
     const Cached *cv2=cachedIndex(f.index[2]),*cv3=cachedIndex(f.index[3]);
+    if(cpu)cpuPart(2);
     unsigned char cAnd=(unsigned char)(cv0->clip&cv1->clip&cv2->clip&cv3->clip);
-    if(cAnd)return 1;
-    if(cv0->clip|cv1->clip|cv2->clip|cv3->clip)return 0;
+    if(cAnd){if(cpu){cpu->faces++;cpuPart(0);}fastFaces++;return 1;}
+    if(cv0->clip|cv1->clip|cv2->clip|cv3->clip){if(cpu)cpuPart(0);fallbackFaces++;return 0;}
     int m=f.material;
     if(renderer==4){
         const V &a=route.point[f.index[0]].world;
         if(m==2)m=a.x<0?15:16;
         else if(m==3&&a.y<.12f&&f.us==2)m=a.x<0?17:18;
     }
-    if(count[m]+6>12288){overflow=1;return 1;}
+    if(count[m]+6>12288){overflow=1;if(cpu){cpu->faces++;cpuPart(0);}fastFaces++;return 1;}
     const Cached *cv[4]={cv0,cv1,cv2,cv3};
     float u0=f.du,u1=f.du+f.us,v0=f.dv,v1=f.dv+f.vs;
     float uvs[4][2]={{u0,v0},{u1,v0},{u1,v1},{u0,v1}};
@@ -731,28 +738,52 @@ static int emitCachedFace(const Surface &f){
     int lit=(m!=6&&m!=7&&m!=10&&m!=5&&m!=13&&m!=26&&m!=24&&m!=27);
     C3D_VTCF projFast[4];
     int h;
-    for(h=0;h<4;++h){
-        const Cached &s=*cv[h];
-        C3D_VTCF &v=projFast[h];
-        v.x=s.sx;v.y=s.sy;v.z=s.sz;v.w=s.hw;
-        v.s=uvs[h][0]*v.w;v.t=uvs[h][1]*v.w;
-        v.r=cr;v.g=cg;v.b=cb;
-        if(lit){
-            float sh=s.shade;
-            v.r*=sh;v.g*=sh*.96f;v.b*=.62f+sh*.38f;
+    if(cpu){
+        cpu->faces++;cpuPart(3);
+        for(h=0;h<4;++h){
+            const Cached &s=*cv[h];
+            C3D_VTCF &v=projFast[h];
+            v.x=s.sx;v.y=s.sy;v.z=s.sz;v.w=s.hw;
+            v.s=uvs[h][0]*v.w;v.t=uvs[h][1]*v.w;
         }
-        v.a=s.alpha;
+        cpuPart(4);
+        for(h=0;h<4;++h){
+            const Cached &s=*cv[h];
+            C3D_VTCF &v=projFast[h];
+            v.r=cr;v.g=cg;v.b=cb;
+            if(lit){
+                float sh=s.shade;
+                v.r*=sh;v.g*=sh*.96f;v.b*=.62f+sh*.38f;
+            }
+            v.a=s.alpha;
+        }
+        cpuPart(5);
+    }else{
+        for(h=0;h<4;++h){
+            const Cached &s=*cv[h];
+            C3D_VTCF &v=projFast[h];
+            v.x=s.sx;v.y=s.sy;v.z=s.sz;v.w=s.hw;
+            v.s=uvs[h][0]*v.w;v.t=uvs[h][1]*v.w;
+            v.r=cr;v.g=cg;v.b=cb;
+            if(lit){
+                float sh=s.shade;
+                v.r*=sh;v.g*=sh*.96f;v.b*=.62f+sh*.38f;
+            }
+            v.a=s.alpha;
+        }
     }
 #ifdef ROUTE_COMPILER
-    if(occluded(projFast,4))return 1;
+    if(occluded(projFast,4)){if(cpu)cpuPart(0);fastFaces++;return 1;}
 #endif
-    if((tune&OCC)&&hidden(projFast,4,m))return 1;
+    if((tune&OCC)&&hidden(projFast,4,m)){if(cpu)cpuPart(0);fastFaces++;return 1;}
     float eps=.45f*(width*height/307200.0f);
     for(h=2;h<4;++h){
         float area=(projFast[h-1].x-projFast[0].x)*(projFast[h].y-projFast[0].y)-(projFast[h-1].y-projFast[0].y)*(projFast[h].x-projFast[0].x);
         if(area>-eps&&area<eps)continue;
         C3D_VTCF *v=list[m]+count[m];v[0]=projFast[0];v[1]=projFast[h-1];v[2]=projFast[h];count[m]+=3;
     }
+    if(cpu)cpuPart(0);
+    fastFaces++;
     return 1;
 }
 static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs=1,float du=0,float dv=0){
@@ -781,7 +812,7 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
             const Cached *cv=cachedIndex(batchFace->index[i]);
             q[i].p=cv->p;clipAnd=(unsigned char)(clipAnd&cv->clip);clipOr=(unsigned char)(clipOr|cv->clip);
         }
-        if(!cpu&&clipAnd)return;
+        if(clipAnd)return;
     }else{
     q[0].p=camera(a);q[1].p=camera(b);q[2].p=camera(c);q[3].p=camera(d);
     }
@@ -989,39 +1020,69 @@ static void pillar(float x,float z,float h){
         glow(a+V(.28f*sx,0,0),1.7f,2.3f,0xff9d37);
     }
 }
+static V arc(float r,float t,float z){return V(r*C(t),5.8f+r*S(t),z);}
 static void arch(float z){
-    const int steps[]={5,9,14,28};int slices=steps[choice[GEOM]];
-    if((tune&LOD)&&fabs(z-eye.z)>19&&slices>9)slices=9;
-    float ca=1.0f,sa=0.0f;
+    static const int steps[]={5,9,14,28};
+    static const float radii[]={5.9f,4.52f,4.75f,4.5f};
+    static int initArch;
+    static float archX[4][4][29],archY[4][4][29];
+    if(!initArch){
+        V (*arcFn)(float,float,float)=arc;
+        int g,ri,k;
+        for(g=0;g<4;++g){
+            int n=steps[g];
+            for(k=0;k<=n;++k){
+                float t=k*pi/n;
+                for(ri=0;ri<4;++ri){
+                    V p=arcFn(radii[ri],t,0.0f);
+                    archX[g][ri][k]=p.x;archY[g][ri][k]=p.y;
+                }
+            }
+        }
+        initArch=1;
+    }
+    int gi=choice[GEOM];
+    if((tune&LOD)&&fabs(z-eye.z)>19&&gi>1)gi=1;
+    int slices=steps[gi];
+    float z0=z-.44f,z1=z+.44f,z2=z-.47f;
     for(int i=0;i<slices;++i){
-        float b=(i+1)*pi/slices,cb=C(b),sb=S(b);
-        V a59(5.9f*ca,5.8f+5.9f*sa,z-.44f),b59(5.9f*cb,5.8f+5.9f*sb,z-.44f);
-        V a452(4.52f*ca,5.8f+4.52f*sa,z-.44f),b452(4.52f*cb,5.8f+4.52f*sb,z-.44f);
-        face(3,a59,b59,b452,a452);
-        face(4,a452,b452,V(b452.x,b452.y,z+.44f),V(a452.x,a452.y,z+.44f));
-        face(1,V(4.75f*ca,5.8f+4.75f*sa,z-.47f),V(4.75f*cb,5.8f+4.75f*sb,z-.47f),
-               V(4.5f*cb,5.8f+4.5f*sb,z-.47f),V(4.5f*ca,5.8f+4.5f*sa,z-.47f));
-        ca=cb;sa=sb;
+        face(3,V(archX[gi][0][i],archY[gi][0][i],z0),V(archX[gi][0][i+1],archY[gi][0][i+1],z0),
+               V(archX[gi][1][i+1],archY[gi][1][i+1],z0),V(archX[gi][1][i],archY[gi][1][i],z0));
+        face(4,V(archX[gi][1][i],archY[gi][1][i],z0),V(archX[gi][1][i+1],archY[gi][1][i+1],z0),
+               V(archX[gi][1][i+1],archY[gi][1][i+1],z1),V(archX[gi][1][i],archY[gi][1][i],z1));
+        face(1,V(archX[gi][2][i],archY[gi][2][i],z2),V(archX[gi][2][i+1],archY[gi][2][i+1],z2),
+               V(archX[gi][3][i+1],archY[gi][3][i+1],z2),V(archX[gi][3][i],archY[gi][3][i],z2));
     }
 }
+#ifndef ROUTE_COMPILER
+static int spireReady;
+static float hexC[7],hexS[7],quadC[5],quadS[5];
+static void buildSpire(){
+    int k;
+    for(k=0;k<=6;++k){hexC[k]=C(pi*k/3);hexS[k]=S(pi*k/3);}
+    for(k=0;k<=4;++k){quadC[k]=C(pi*k/2);quadS[k]=S(pi*k/2);}
+    spireReady=1;
+}
+#endif
 static void tower(float x,float z,float h,float w){
     if((extended||(tune&LOD))&&!inView(V(x,h*.5f+4,z),h*.5f+8))return;
     slab(9,x,0,z,w,h,w,0xdca8ca);slab(1,x,h,z,w*1.15f,.65f,w*1.15f);
     slab(7,x,h+.65f,z,w*.75f,1.8f,w*.75f);
-    static int initSpire;
-    static float hexC[7],hexS[7],quadC[5],quadS[5];
-    if(!initSpire){
-        int k;
-        for(k=0;k<=6;++k){hexC[k]=C(pi*k/3);hexS[k]=S(pi*k/3);}
-        for(k=0;k<=4;++k){quadC[k]=C(pi*k/2);quadS[k]=S(pi*k/2);}
-        initSpire=1;
-    }
     int sides=((tune&LOD)&&camera(V(x,h,z)).z>33)?4:6;
+#ifdef ROUTE_COMPILER
+    for(int i=0;i<sides;++i){
+        float a=sides==6?pi*i/3:pi*i/2,b=sides==6?pi*(i+1)/3:pi*(i+1)/2;
+        V p(x,h+2.45f,z),top=p+V(0,w*3,0);
+        face(1,top,top,p+V(w*C(a),0,w*S(a)),p+V(w*C(b),0,w*S(b)),i%2?0xffd086:0xbe789a);
+    }
+#else
+    if(!spireReady)buildSpire();
     const float *tc=sides==6?hexC:quadC,*ts=sides==6?hexS:quadS;
     V p(x,h+2.45f,z),top=p+V(0,w*3,0);
     for(int i=0;i<sides;++i){
         face(1,top,top,p+V(w*tc[i],0,w*ts[i]),p+V(w*tc[i+1],0,w*ts[i+1]),i%2?0xffd086:0xbe789a);
     }
+#endif
 }
 static void starburst(V p,float size,unsigned col){
     if(mirror)return;
@@ -1123,11 +1184,12 @@ static void waterTile(float z){
         if(rich&&!renderer)face(13,V(-3.2f,.015f,z),V(3.2f,.015f,z),V(3.2f,.015f,z+4),V(-3.2f,.015f,z+4),0x79dfff,1.5f,1,3-shift*.61f,3-clockT*1.65f);
 }
 static void motesFX(){
+    enum { MAX_MOTES = 448 };
     static int initMotes;
-    static float s1[112],c1[112],s2[112],c2[112];
+    static float s1[MAX_MOTES],c1[MAX_MOTES],s2[MAX_MOTES],c2[MAX_MOTES];
     int i;
     if(!initMotes){
-        for(i=0;i<112;++i){
+        for(i=0;i<MAX_MOTES;++i){
             s1[i]=S(i*1.44f);c1[i]=C(i*1.44f);
             s2[i]=S(i*1.115f);c2[i]=C(i*1.115f);
         }
@@ -1137,8 +1199,10 @@ static void motesFX(){
     if(rich&&motes>0){
         float ct=C(clockT),st=S(clockT),c7=C(clockT*7.0f),s7=S(clockT*7.0f);
         for(i=0;i<motes;++i){
-            float sx=s1[i]*ct+c1[i]*st;
-            float ch=c2[i]*c7-s2[i]*s7,sh=s2[i]*c7+c2[i]*s7;
+            float si1=i<MAX_MOTES?s1[i]:S(i*1.44f),ci1=i<MAX_MOTES?c1[i]:C(i*1.44f);
+            float si2=i<MAX_MOTES?s2[i]:S(i*1.115f),ci2=i<MAX_MOTES?c2[i]:C(i*1.115f);
+            float sx=si1*ct+ci1*st;
+            float ch=ci2*c7-si2*s7,sh=si2*c7+ci2*s7;
             V p(7.0f*sx,3.7f+3.5f*ch,-6.0f+(float)((i*137)%53));
             float size=.05f+.11f*(.5f+sh*ch);
             glow(p,size,size*1.6f,0xffcd6a);
@@ -1159,7 +1223,7 @@ static void cachedWorld(){
             case 52:engine();break;
             case 53:waterTile(a.x);break;
             default:
-                if(!cpu&&emitCachedFace(f))break;
+                if(emitCachedFace(f))break;
                 batchFace=&f;
                 face(f.material,a,b,route.point[f.index[2]].world,route.point[f.index[3]].world,
                      f.tint,f.us,f.vs,f.du,f.dv);
@@ -1283,7 +1347,7 @@ static int page(int m,float x,float y,float w,float h,float s,float t,float u,fl
     tris+=2;return state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(m)].handle)&&submit(0,6);
 }
 static int prepare(const Test *test,float time){
-    blockCount=culled=0;emission=1;clockT=time;rich=test->effects;if(city==4)jungleTravel();else if(city==3)diveCamera();else if(city==2)flyCamera();else if(city)cityTravel();else travel();tris=overflow=mirror=0;
+    blockCount=culled=fastFaces=fallbackFaces=0;emission=1;clockT=time;rich=test->effects;if(city==4)jungleTravel();else if(city==3)diveCamera();else if(city==2)flyCamera();else if(city)cityTravel();else travel();tris=overflow=mirror=0;
     haloCount=0;memset(count,0,sizeof(count));
     if((city<2||city==4)&&choice[REFLECT]){mirror=1;if(city==4)jungle();else if(city)metropolis();else if(choice[REFLECT]==2&&!renderer)world();else{
         engine();
@@ -1969,6 +2033,7 @@ static void usage(void){
     puts("--profile");
     puts("--diag off sync material cpu prepare flat opaque noz nopvs live tl mesh earlysky");
     puts("--target 20 30");
+    puts("--zclear async lock");
 
     puts("--range classic extended");
     puts("--scene vault city sky deep jungle");
@@ -1981,6 +2046,13 @@ int main(int argc,char **argv)
     for(i=1;i<argc;++i){int *out=NULL,lo=0,hi=100000;
         if(!strcmp(argv[i],"--target")){
             if(++i>=argc||!parseNumber(argv[i],20,30,&adaptive)||(adaptive!=20&&adaptive!=30))return 2;
+            continue;
+        }
+        if(!strcmp(argv[i],"--zclear")){
+            if(++i>=argc)return 2;
+            if(!stricmp(argv[i],"async"))syncZClear=0;
+            else if(!stricmp(argv[i],"lock"))syncZClear=1;
+            else return 2;
             continue;
         }
         if(!strcmp(argv[i],"--batch")){

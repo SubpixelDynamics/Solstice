@@ -114,6 +114,7 @@ static void configure(Test *c){
  note("OPTION --renderer %s",renderNames[renderer]);
  note("OPTION --mask %d",tune);
  note("OPTION --profile %d",profiling);
+ note("OPTION --zclear %s",syncZClear?"lock":"async");
  note("OPTION --range %s",extended?"extended":"classic");
  note("OPTION --scene %s",flightNames[city]);
  c->format=choice[FORMAT]?20:4;c->size=512;c->mips=choice[MIPS];c->filter=c->mips?5:2;

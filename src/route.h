@@ -41,11 +41,10 @@ static inline const Cached *cachedIndex(int i){
         unsigned char c=pointClip(out.p);
         out.clip=c;
         if(!c){
-            float w=1.0f/out.p.z;
-            out.sx=width*clamp(.5f+(382.0f/640.0f)*out.p.x*w);
-            out.sy=height*clamp(.5f-(382.0f/480.0f)*out.p.y*w);
-            out.sz=63500.0f-34500.0f*w;
-            out.hw=.5f*w;
+            Point q;q.p=out.p;q.u=0.0f;q.v=0.0f;
+            C3D_VTCF pv;
+            project(pv,out.p,1.0f/out.p.z,q);
+            out.sx=pv.x;out.sy=pv.y;out.sz=pv.z;out.hw=pv.w;
             out.alpha=255.0f*(1.0f-.74f*clamp((out.p.z-12.0f)*(1.0f/55.0f)));
         }
         out.frame=stamp;
