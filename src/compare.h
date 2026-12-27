@@ -1,0 +1,47 @@
+// Compare the same 16-bit backbuffer with and without the fine masks.
+// Keep these reads and all verification renders outside measured trials.
+static int checkPixels;
+static const char *visibilityNames[]={"base","geometry","particles","both",NULL};
+static int checkView(const Test *c,int index,float time,WORD *ref,int pass,int &changes,int &saved){
+    Vault::frameIndex=index;
+    slot=0;
+    if(!Vault::prepare(c,time)||!clearColor(0x152739,0)||!bindTarget()||
+       !depthClear(c->depth==2||useFill?2:1)||!baseState(c,pool)||!beginRender())return 0;
+    if(c->fog&&!val(C3D_ERS_FOG_EN,1))return 0;
+    if(!Vault::render(c,time)||!endRender())return 0;
+    saved+=pass?-Vault::tris:Vault::tris;
+    DDSURFACEDESC d;if(!lockSurface(dev.back,&d))return 0;
+    for(int y=0;y<height;y++){
+        const WORD *line=(const WORD*)((BYTE*)d.lpSurface+y*d.lPitch);
+        WORD *dst=ref+y*width;
+        if(!pass)memcpy(dst,line,width*2);
+        else if(memcmp(dst,line,width*2)){
+            for(int x=0;x<width;x++)if(dst[x]!=line[x]){
+                if(!changes)note("PIXEL_DIFF index=%d x=%d y=%d old=%04X new=%04X",index,x,y,dst[x],line[x]);
+                changes++;
+            }
+        }
+    }
+    return unlockSurface(dev.back);
+}
+static int compareViews(const Test *c){
+    WORD *ref=(WORD*)malloc(width*height*2);
+    if(!ref)return error("pixel reference",0);
+    int mode=Vault::visibility,saved=0,total=0,done=0;
+    cacheStates=1;
+    for(int i=0;i<frames+8&&pump();i++){
+        int index=i>=frames?702+i-frames:frames==72?630+i:i;
+        float time=i>=frames?(i-frames+.4f)/8.f:(float)i/(frames-1);
+        int changes=0;
+        Vault::visibility=0;
+        if(!checkView(c,index,time,ref,0,changes,saved))break;
+        Vault::visibility=mode;
+        if(!checkView(c,index,time,ref,1,changes,saved)||!present(c->blit))break;
+        total+=changes;done++;
+        if(!(done%32)){note("PIXEL_PROGRESS views=%d changed=%d",done,total);durable(logFile);}
+    }
+    free(ref);Vault::visibility=mode;
+    note("PIXEL_CHECK views=%d changed=%d triangles_saved=%d",done,total,saved);
+    durable(logFile);
+    return done==frames+8&&!total?1:error("pixel comparison",total);
+}

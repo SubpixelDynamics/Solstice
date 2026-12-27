@@ -6,6 +6,26 @@ Target hardware is a Rage Pro AGP with a working 16-bit DirectDraw mode
 and ATI3DCIF.DLL. The development guest uses ATI3DCIF 4.10.2628.
 Use your installed driver. The archive includes no driver or system DLLs.
 
+VISIBILITY TEST   /   DEVELOPMENT BUILD
+
+Run CULL.BAT in a fresh folder. Six short Accelerated flights compare
+the previous indexed route, extra static culling, particle culling and
+both optimizations, followed by the baseline and both with 400% motes.
+The default presentation is flip. Keep LOGS and any CURRENT.TXT.
+
+--pvs base, geometry, particles or both selects the extra culling.
+These masks apply only to the 640x480 high geometry indexed Sun Vault
+path with Accelerated or Showcase and 72 or 630 frames. Other modes
+keep the previous behavior. Base retains the original route culling.
+
+--checkpixels renders each view twice before warmup, including eight
+capture views. It compares the two 16-bit backbuffers, logs PIXEL_CHECK
+and fails on any difference. Progress goes to RUN.LOG every 32 views.
+This can take longer than the timed pass. It tests the current driver
+and settings only. For the long check use
+
+ BENCH.EXE --renderer accelerated --frames 630 --checkpixels --profile
+
 PRESENTATION TEST   /   DEVELOPMENT BUILD
 
 Run BIND.BAT in a fresh writable folder. All four flights use Accelerated

@@ -10,11 +10,13 @@ struct Route {
     int points,faces,steps;
     int start[2][711]; // 630 long + 72 short + 8 capture views, plus sentinel
     unsigned sky[2][710][15];
+    BYTE moteSkip[2][710][56];
     LightPoint point[16384];
     Surface face[8192];
     WORD step[3000000];
 };
 static Route route;
+static int visibility=3;
 static int frameIndex=-1,stamp;
 static const Surface *batchFace;
 struct Cached {
@@ -57,6 +59,7 @@ static inline V cachedPoint(int k){
 #ifdef ROUTE_COMPILER
 #include "../tools/coverage.h"
 static int compiling;
+static void bakeMote(int,V,float);
 static void recordFace(int,V,V,V,V,unsigned,float,float,float,float);
 #else
 #include "route_id.h"

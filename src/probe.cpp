@@ -970,7 +970,7 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     }
     if(cpu)cpuPart(5);
 #ifdef ROUTE_COMPILER
-    if(occluded(proj,n))return;
+    if(m!=6&&occluded(proj,n))return;
 #endif
     if((tune&OCC)&&hidden(proj,n,m))return;
     if(direct){expandQuad(m,proj);return;}
@@ -1232,26 +1232,48 @@ static void motesFX(){
         initMotes=1;
     }
     int motes=112*atoi(value(PARTICLES))/100;
+#ifndef ROUTE_COMPILER
+    const BYTE *mask=advanced()&&frameIndex>=0&&width==640&&height==480&&
+        diagnostic!=LIVE&&diagnostic!=NO_PVS&&diagnostic!=NO_Z&&(visibility&2)?
+        route.moteSkip[extended][frameIndex]:NULL;
+    int firstMote=haloCount;
+#endif
     if(rich&&motes>0){
         float ct=C(clockT),st=S(clockT),c7=C(clockT*7.0f),s7=S(clockT*7.0f);
         for(i=0;i<motes;++i){
+#ifndef ROUTE_COMPILER
+            // Once the last twelve halos are all motes, none can fuse.
+            // Their integer z values repeat only after 53 positions and
+            // their merge radius is below 0.04 world units.
+            int separate=mask&&haloCount-firstMote>=12;
+            if(separate&&(mask[i>>3]&(1<<(i&7))))continue;
+#endif
             float si1=i<MAX_MOTES?s1[i]:S(i*1.44f),ci1=i<MAX_MOTES?c1[i]:C(i*1.44f);
             float si2=i<MAX_MOTES?s2[i]:S(i*1.115f),ci2=i<MAX_MOTES?c2[i]:C(i*1.115f);
             float sx=si1*ct+ci1*st;
             float ch=ci2*c7-si2*s7,sh=si2*c7+ci2*s7;
             V p(7.0f*sx,3.7f+3.5f*ch,-6.0f+(float)((i*137)%53));
             float size=.05f+.11f*(.5f+sh*ch);
-            glow(p,size,size*1.6f,0xffcd6a);
+#ifdef ROUTE_COMPILER
+            bakeMote(i,p,size);
+#else
+            if(separate){
+                if(haloCount>=1024){overflow=1;return;}
+                Halo &b=halos[haloCount++];b.p=p;b.w=size;b.h=size*1.6f;b.col=0xffcd6a;
+            }else glow(p,size,size*1.6f,0xffcd6a);
+#endif
         }
     }
 }
 static void cachedWorld(){
     ++stamp;flickerC=C(clockT*7);flickerS=S(clockT*7);
+    int reject=diagnostic==NO_PVS?0:32768;
+    if(reject&&width==640&&height==480&&diagnostic!=NO_Z&&(visibility&1))reject|=16384;
     int *index=route.start[extended];
     for(int i=index[frameIndex];i<index[frameIndex+1];i++){
         int code=route.step[i];
-        if((code&32768)&&diagnostic!=NO_PVS){culled++;continue;}
-        const Surface &f=route.face[code&32767];
+        if(code&reject){culled++;continue;}
+        const Surface &f=route.face[code&8191];
         const V &a=route.point[f.index[0]].world,&b=route.point[f.index[1]].world;
         switch(f.material){
             case 50:glow(a,b.x,b.y,f.tint);break;
@@ -1750,6 +1772,7 @@ static void restoreProjection(int i){
         Vault::count[j]=r.n[j];memcpy(Vault::list[j],p,r.n[j]*sizeof(*p));p+=r.n[j];
     }
 }
+#include "compare.h"
 static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *status)
 {
     Timing t;int frame,i;double before,start;memset(&t,0,sizeof(t));geometry(c,0);
@@ -2012,6 +2035,10 @@ static int runCase(const Test *c)
             ok=bench(c,texture,b.handle?&b:NULL,-2,"CAPTURE");frames=saved;if(!ok){r=0;goto done;}
         }
     }else {checkpoint("pixel_validation");r=validate(c,texture);if(!r)goto done;if(c->id>=220||c->id==14||c->id==15)r=2;}
+    if(checkPixels){
+        checkpoint("pixel_comparison");
+        if(!compareViews(c)){r=0;goto done;}
+    }
     if(diagnostic==REPLAY){checkpoint("cache_projection");if(!buildReplay(c)){r=0;goto done;}}
     checkpoint("benchmark");
     /* Warmup has identical work and is explicitly excluded from results. */
@@ -2081,6 +2108,8 @@ static void usage(void){
     puts("--batch 48 192 768 1536");
     puts("--profile");
     puts("--tracebind");
+    puts("--checkpixels");
+    puts("--pvs base geometry particles both");
     puts("--present flip blit");
     puts("--diag off sync material cpu prepare flat opaque noz nopvs live tl mesh earlysky");
     puts("--target 20 30");
@@ -2129,6 +2158,14 @@ int main(int argc,char **argv)
             else if(!stricmp(argv[i],"blit"))presentation=1;
             else return 2;
             continue;
+        }
+        if(!strcmp(argv[i],"--checkpixels")){checkPixels=1;continue;}
+        if(!strcmp(argv[i],"--pvs")){
+            if(++i==argc)return 2;
+            int k=0;
+            while(visibilityNames[k]&&stricmp(argv[i],visibilityNames[k]))k++;
+            if(!visibilityNames[k])return 2;
+            Vault::visibility=k;continue;
         }
         if(!strcmp(argv[i],"--tracebind")){traceBind=profiling=1;continue;}
         if(!strcmp(argv[i],"--profile")){profiling=1;continue;}
@@ -2184,12 +2221,15 @@ int main(int argc,char **argv)
     }
     if(diagnostic)profiling=1;
     plan();presentAll=1;
+    if(checkPixels&&(!advanced()||diagnostic||!Vault::visibility||width!=640||height!=480||
+                     choice[GEOM]!=2||(frames!=72&&frames!=630)))return 2;
     if(dry){
         printf("%dx%d maps=%d local=%u total=%u passes=%d\n",width,height,mapCount,estimate,required(),choice[LOOP]?choice[LOOP]==1?3:10:repeats);
         return limit&&estimate>limit?1:0;
     }
     if(!QueryPerformanceFrequency(&frequency))frequency.QuadPart=0;
     if(!startLogs()){fputs("Cannot create committed logs in current directory.\n",stderr);return 1;}configure(cases);machineInfo(argc,argv);checkpoint("startup");
+    note("OPTION --pvs %s",visibilityNames[Vault::visibility]);
     note("OPTION --present %s",cases->blit?"blit":"flip");
     fprintf(summaryFile,"Presentation: %s%s\n",cases->blit?"blit":"flip",traceBind?" (binding diagnostic)":"");
     if(traceBind)note("TRACEBIND enabled, flip status query before each timed lock");

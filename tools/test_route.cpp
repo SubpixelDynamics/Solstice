@@ -14,13 +14,22 @@ enum { sampleW=640/sampleStep, sampleH=480/sampleStep };
 static float depth[sampleH][sampleW],reference[sampleH][sampleW];
 static int counts[28];
 static C3D_VTCF baseline[28][12288];
-static void raster(){
+static int omittedStatic,omittedFX;
+static void raster(int audit=0){
     int y,x;
-    for(y=0;y<sampleH;y++)for(x=0;x<sampleW;x++)depth[y][x]=65535;
+    if(!audit)for(y=0;y<sampleH;y++)for(x=0;x<sampleW;x++)depth[y][x]=65535;
     for(int m=0;m<28;m++){
-        if(m==5||m==6||m==13||m==26)continue;
-        for(int i=0;i<count[m];i+=3){
-            C3D_VTCF *v=list[m]+i;
+        if(!audit&&(m==5||m==6||m==13||m==26))continue;
+        int kept=0,limit=audit?counts[m]:count[m];
+        for(int i=0;i<limit;i+=3){
+            C3D_VTCF *v=(audit?baseline[m]:list[m])+i;
+            if(audit){
+                // Every retained triangle must match the old stream in order.
+                if(kept<count[m]&&!memcmp(v,list[m]+kept,3*sizeof(*v))){
+                    kept+=3;continue;
+                }
+                if(m==6)omittedFX++;else omittedStatic++;
+            }
             float a=v[1].x-v[0].x,b=v[1].y-v[0].y,c=v[2].x-v[0].x,d=v[2].y-v[0].y;
             float det=a*d-b*c;if(fabs(det)<.01)continue;
             int l=int(min(v[0].x,min(v[1].x,v[2].x))/sampleStep),r=int(max(v[0].x,max(v[1].x,v[2].x))/sampleStep);
@@ -30,10 +39,16 @@ static void raster(){
                 float u=(dx*d-dy*c)/det,w=(dy*a-dx*b)/det;
                 if(u>=0&&w>=0&&u+w<=1){
                     float z=v[0].z+u*(v[1].z-v[0].z)+w*(v[2].z-v[0].z);
-                    if(z<depth[y][x])depth[y][x]=z;
+                    if(audit){
+                        if(z<=depth[y][x]+2){
+                            printf("visible omission frame=%d m=%d i=%d x=%d y=%d z=%f ref=%f\n",frameIndex,m,i,x,y,z,depth[y][x]);
+                            exit(20);
+                        }
+                    }else if(z<depth[y][x])depth[y][x]=z;
                 }
             }
         }
+        if(audit&&kept!=count[m])exit(21);
     }
 }
 static int checkRoute(){
@@ -45,7 +60,7 @@ static int checkRoute(){
     makeCases();preset(0);choice[REFLECT]=1;tune=LATE|SUN|TEX|CLEARZ|LOD;
     int different=0;
     for(renderer=3;renderer<=4;renderer++)for(extended=0;extended<=1;extended++){
-        plan();int total=0,saved=0;
+        plan();int total=0,saved=0;omittedStatic=omittedFX=0;
         for(int k=0;k<710;k++){
             float time=k<630?k/629.f:k<702?(k-630)/71.f:(k-702+.4f)/8;
             frameIndex=k;diagnostic=LIVE;
@@ -64,18 +79,25 @@ static int checkRoute(){
                 }
             }
             raster();memcpy(reference,depth,sizeof(depth));
-            diagnostic=NORMAL;if(!prepare(cases,time))return 7;
+            diagnostic=NORMAL;visibility=0;
+            if(!prepare(cases,time))return 22;
+            for(m=0;m<28;m++){
+                counts[m]=count[m];memcpy(baseline[m],list[m],sizeof(C3D_VTCF)*count[m]);
+            }
+            visibility=3;if(!prepare(cases,time))return 7;
             for(m=0;m<28;m++){
                 if(count[m]&&!active[m==27?23:m])return 8;
                 total+=counts[m]/3;saved+=(counts[m]-count[m])/3;
             }
-            raster();
+            raster();raster(1);
             if(memcmp(reference,depth,sizeof(depth))){
                 if(different<4)printf("depth mismatch at %d\n",k);
                 different++;
             }
         }
-        printf("renderer=%d extended=%d triangles=%d hidden=%d depth mismatches=%d\n",renderer,extended,total,saved,different);
+        if(!omittedStatic||!omittedFX||omittedStatic+omittedFX!=saved)return 23;
+        printf("fine static=%d effects=%d samples=%dx%d\n",omittedStatic,omittedFX,sampleW,sampleH);
+        printf("renderer=%d extended=%d base_triangles=%d hidden=%d depth mismatches=%d\n",renderer,extended,total,saved,different);
     }
     if(different)return 9;
     if(!QueryPerformanceFrequency(&frequency))return 20;

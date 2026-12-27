@@ -11,6 +11,7 @@ from profile_report import table, total, require
 MAPS={'original':27,'hybrid':18,'accelerated':17,'showcase':21}
 NORMAL=list(MAPS)
 MAPS['single']=16
+CULL=['base','geometry','particles','both','base400','both400']
 BIND=['accelerated','blit','trace-flip','trace-blit']
 TEST18=['original','single','hybrid','accelerated','showcase','lock','cpu','particles400']
 TESTS=NORMAL+['prepare','replay','flat','opaque','noz','nopvs','live','earlysky','material',
@@ -82,7 +83,10 @@ def analyze(p):
     traced='TRACEBIND enabled' in log
     if label=='accelerated' and (traced or present=='blit'):
         label=('trace-' if traced else '')+present
-    row=dict(presentation=present,tracebind=int(traced),pending='',ready='',other='',query_ms='',lock_ms='',unlock_ms='',state_ms='',zclear=opts.get('zclear',''),cpu_clears=clears[0],locked_clears=clears[1],async_clears=clears[2],folder=p.name,test=label,renderer=renderer,diagnostic=diag,mode=mode,frames=n,
+    pixels=re.search(r'PIXEL_CHECK views=(\d+) changed=(\d+) triangles_saved=(-?\d+)',log)
+    if pixels:
+        require(int(pixels[1])==n+8 and int(pixels[2])==0,'pixel verification failed')
+    row=dict(pvs=opts.get('pvs',''),particles=opts['particles'],checked=int(pixels[1]) if pixels else 0,presentation=present,tracebind=int(traced),pending='',ready='',other='',query_ms='',lock_ms='',unlock_ms='',state_ms='',zclear=opts.get('zclear',''),cpu_clears=clears[0],locked_clears=clears[1],async_clears=clears[2],folder=p.name,test=label,renderer=renderer,diagnostic=diag,mode=mode,frames=n,
              fps=round(fps,3) if diag=='off' and not traced else '',low=round(low,3) if diag=='off' and not traced else '',
              wall_ms_per_frame=round(wall/n,4),texture_bytes=size,maps=count,
              triangles=round(statistics.mean(triangles),2),coverage=coverage,
@@ -120,6 +124,8 @@ def report(logs,output,sequence=None):
     for p in folders:
         try:
             row,loads,build=analyze(p)
+            if sequence==CULL:
+                row['test']=row['pvs']+('400' if row['particles']=='400' else '')
             rows.append(row);builds.add(build);tri[row['test']]=loads
             print(p.name,row['test'],row['fps'] or 'diagnostic',row['wall_ms_per_frame'],'ms')
         except (ValueError,KeyError,IndexError,OSError,TypeError,AttributeError) as e:
@@ -134,6 +140,19 @@ def report(logs,output,sequence=None):
         require([r['test'] for r in rows]==sequence,'wrong flight order')
         require(all(r['view_range']=='classic' and r['frames']==(630 if sequence==NORMAL else 72)
                     for r in rows),'range or length mismatch')
+    if sequence==CULL:
+        for i,r in enumerate(rows):
+            require(r['renderer']=='accelerated' and r['mode']=='640x480' and
+                    r['diagnostic']=='off' and r['presentation']=='flip' and not r['tracebind']
+                    and r['particles']==('100' if i<4 else '400'),'wrong culling configuration')
+            if i not in (0,4):
+                require(r['checked']==80,'missing pixel verification')
+                base=tri['base400' if i==5 else 'base']
+                test=tri[r['test']]
+                require(all(a>=b for a,b in zip(base,test)) and sum(base)>sum(test),'no geometry savings')
+        require(all(a+d==b+c for a,b,c,d in zip(*(tri[k] for k in CULL[:4]))),'inconsistent savings')
+        require(not any(compare(folders[0],folders[3])),'capture mismatch')
+        print('Verified 320 view pairs and eight baseline captures')
     if sequence==BIND:
         require(all(tri[k]==tri['accelerated'] for k in BIND),'geometry mismatch')
         require(all(r['renderer']=='accelerated' and r['mode']=='640x480' and
@@ -159,10 +178,10 @@ if __name__=='__main__':
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('logs',type=Path)
     ap.add_argument('output',type=Path)
-    ap.add_argument('--suite',choices=['four','test','test18','bind'])
+    ap.add_argument('--suite',choices=['four','test','test18','bind','cull'])
     args=ap.parse_args()
     try:
-        report(args.logs,args.output,{'four':NORMAL,'test':TESTS,'test18':TEST18,'bind':BIND}.get(args.suite))
+        report(args.logs,args.output,{'four':NORMAL,'test':TESTS,'test18':TEST18,'bind':BIND,'cull':CULL}.get(args.suite))
     except ValueError as exc:
         sys.exit(str(exc))
 

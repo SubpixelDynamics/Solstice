@@ -22,6 +22,7 @@ static WORD add(V v){
     p.sinZ=S(v.z*1.35f);p.cosZ=C(v.z*1.35f);
     points[h]=++route.points;return WORD(route.points-1);
 }
+#include "fine.h"
 static int depthPass;
 static void recordFace(int m,V a,V b,V c,V d,unsigned col,float us,float vs,float du,float dv){
     // Build coverage from all static faces before testing visibility.
@@ -41,14 +42,18 @@ static void recordFace(int m,V a,V b,V c,V d,unsigned col,float us,float vs,floa
         if(route.faces>=8192)exit(11);
         route.face[route.faces]=f;hashes[h]=++route.faces;
     }
+    if(fineCount>=8192)exit(13);
+    fineStart[fineCount]=fineEnd[fineCount]=0;
     int skip=0;
     if(m<28){
         compiling=0;
         int before=count[m];
         face(m,a,b,c,d,col,us,vs,du,dv);
         if(before==count[m])skip=32768;
+        else {fineStart[fineCount]=before;fineEnd[fineCount]=count[m];}
         compiling=1;
     }
+    fineCount++;
     if(route.steps>=3000000||overflow)exit(12);
     route.step[route.steps++]=WORD(hashes[h]-1+skip);
 }
@@ -64,7 +69,7 @@ static int compile(){
             memset(covered,0,sizeof(covered));
             depthPass=1;world();
             memset(count,0,sizeof(count));blockCount=0;
-            depthPass=0;world();skyMask(k);
+            fineCount=0;depthPass=0;world();skyMask(k);finePass(k);
         }
         route.start[extended][710]=route.steps;
     }
@@ -75,6 +80,7 @@ static int compile(){
     FILE *out=fopen("assets/ROUTE.DAT","wb");if(!out||fwrite(&route,1,n,out)!=n||fclose(out))return 3;
     out=fopen("src/route_id.h","w");if(!out)return 4;
     fprintf(out,"#define ROUTE_HASH %uu\n",h);fclose(out);
+    printf("extra faces %d occluded motes %d empty motes %d\n",extraFaces,extraMotes,emptyMotes);
     printf("sky cells %d of %d\n",skyCells,1420*300);
     printf("%d vertices %d surfaces %d steps %d rejected\n",route.points,route.faces,route.steps,rejected);
     return 0;
