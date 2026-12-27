@@ -24,8 +24,9 @@ static void drawPage(HDC dc){
  box(dc,25,61,50,2,gold);
  typeAt(dc,90,14,"S O L S T I C E",gold,28,1);
  typeAt(dc,92,49,"B E N C H M A R K     E D I T I O N",dim,13,1);
+ typeAt(dc,322,21,extended?"R   /   EXTENDED":"R   /   CLASSIC",ice,14,1);
  typeAt(dc,617,20,report?"FLIGHT REPORT":"FLIGHT SETUP",ice,17,1,1);
- typeAt(dc,617,46,"ATI3DCIF    /    16 BIT",paper,14,1,1);
+ typeAt(dc,617,46,flightLabels[city],city?ice:paper,14,1,1);
  box(dc,22,81,596,1,dim);
  if(!report){
    plan();
@@ -42,7 +43,7 @@ static void drawPage(HDC dc){
    sprintf(line,"%d maps     /     %.1f KiB textures     /     %.2f MiB incl. buffers + books",mapCount,estimate/1024.,required()/1048576.);
    typeAt(dc,24,368,line,limit&&estimate>limit?gold:ice,16,1);
    box(dc,23,398,594,2,ink);box(dc,23,398,required()>8388608?594:(int)(594.*required()/8388608),2,gold);
-   typeAt(dc,24,419,"UP / DOWN    Select      LEFT / RIGHT    Adjust      TAB    Column",dim);
+   typeAt(dc,24,419,"UP / DOWN    Select      LEFT / RIGHT    Adjust      TAB    Column     S    Scene     R    Range",dim);
    typeAt(dc,24,447,"ENTER    Start flight",gold,17,1);
    typeAt(dc,615,449,"ESC    Exit",paper,15,1,1);
  }else{
@@ -54,7 +55,8 @@ static void drawPage(HDC dc){
      for(int k=0;k<3;k++)if(sectionMS[k]>0)metrics[k+3]=sectionN[k]*1000./sectionMS[k];
      for(int i=0;i<6;i++){
        int x=23+i%3*200,y=136+i/3*86;
-       box(dc,x,y,193,79,ink);typeAt(dc,x+12,y+9,labels[i],dim,14,1);
+       box(dc,x,y,193,79,ink);if(i>=3){sprintf(line,"%s FPS",segments[city][i-3]);strupr(line);}
+       typeAt(dc,x+12,y+9,i>=3?line:labels[i],dim,14,1);
        sprintf(line,"%.2f",metrics[i]);typeAt(dc,x+10,y+29,line,i<3?gold:ice,35,1);
      }
      sprintf(line,"%.0f triangles/s     /     %d peak triangles     /     %.2f ms worst frame",triangles*1000./elapsedTotal,peakTris,peakMS);
@@ -107,6 +109,8 @@ static int panel(int results){
      if(key==VK_ESCAPE)break;
      if(key==VK_RETURN){ok=1;break;}
      if(!results){
+       if(key=='R')extended=!extended;
+       if(key=='S')city=(city+1)%5;
        if(key==VK_UP)focusRow=(focusRow+ROWS-1)%ROWS;
        if(key==VK_DOWN)focusRow=(focusRow+1)%ROWS;
        if(key==VK_TAB)focusRow^=8;

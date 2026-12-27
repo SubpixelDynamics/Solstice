@@ -1,0 +1,124 @@
+// Opt-in measurements. The diagnostic modes deliberately perturb timing.
+enum Diagnostic { NORMAL, SYNC_PASS, MATERIALS, CPU_PARTS };
+static int diagnostic;
+static const char *diagNames[]={"off","sync","material","cpu",NULL};
+static const char *passNames[]={"sky","opaque","detail","lightmap","water","effects","title"};
+struct MaterialRow {double select,draw,area;int selections,calls,triangles;};
+struct StateRow {double elapsed;int calls;};
+struct CpuRow {double ms[6];int faces,marks;};
+struct WaitRow {double end,lock,restart;};
+static MaterialRow materialRows[7][30][30],*currentMaterial;
+static StateRow stateRows[37];
+static CpuRow *cpuRows,*cpu;
+static WaitRow *waitRows,*waitFrame;
+static int cpuStage;
+static double cpuStart;
+static int useTSC;
+static DWORD lastCycles;
+// VC6 x86. Unsigned subtraction handles wrap between neighboring markers.
+// These are approximate phase weights, not serialized instruction latencies.
+static DWORD readCycles(){
+    DWORD value;
+    __asm {
+        _emit 0x0F
+        _emit 0x31
+        mov value,eax
+    }
+    return value;
+}
+static int testCycles(){
+    __try{
+        DWORD a=readCycles();
+        for(int i=0;i<100;i++)if(readCycles()!=a)return 1;
+    }__except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+    return 0;
+}
+static void cpuPart(int next){
+    if(!cpu)return;
+    if(useTSC){
+        DWORD t=readCycles();
+        cpu->ms[cpuStage]+=(double)(t-lastCycles);
+        lastCycles=t;
+    }else{
+        double stamp=nowMS();
+        cpu->ms[cpuStage]+=stamp-cpuStart;
+        cpuStart=stamp;
+    }
+    cpu->marks++;cpuStage=next;
+}
+static void finishCPU(double before){
+    cpuPart(0);
+    if(useTSC){
+        double elapsed=nowMS()-before,ticks=0;
+        int k;
+        for(k=0;k<6;k++)ticks+=cpu->ms[k];
+        if(ticks>0)for(k=0;k<6;k++)cpu->ms[k]*=elapsed/ticks;
+    }
+    cpu=NULL;
+}
+// Covers all early rejects, including near-plane and frustum exits.
+struct FaceClock {
+    FaceClock(){if(cpu){cpuPart(1);cpu->faces++;}}
+    ~FaceClock(){if(cpu)cpuPart(0);}
+};
+static void trackMaterial(int pass,int source,int texture){
+    if(recording&&diagnostic==MATERIALS)
+        currentMaterial=&materialRows[pass][source+1][texture+1];
+}
+static void measureDraw(void **points,int n,double elapsed){
+    MaterialRow &row=*currentMaterial;
+    row.draw+=elapsed;row.calls++;row.triangles+=n/3;
+    // Submitted, clipped screen area. No simulation of depth or alpha rejection.
+    for(int i=0;i<n;i+=3){
+        const C3D_VTCF &a=*(C3D_VTCF*)points[i],&b=*(C3D_VTCF*)points[i+1],&c=*(C3D_VTCF*)points[i+2];
+        double twice=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+        row.area+=(twice<0?-twice:twice)*.5;
+    }
+}
+static FILE *diagFile(const char *name,int trial,const char *header){
+    char path[MAX_PATH];sprintf(path,"%s\\%s.CSV",runDir,name);
+    FILE *f=fopen(path,trial==1?"w":"a");
+    if(f&&trial==1)fprintf(f,"%s\n",header);
+    return f;
+}
+static int closeDiag(FILE *f){
+    durable(f);int ok=!ferror(f);return fclose(f)==0&&ok;
+}
+static int writeDiag(int trial,int n){
+    if(diagnostic==NORMAL)return 1;
+    FILE *f;
+    if(diagnostic==CPU_PARTS){
+        f=diagFile("CPU",trial,"trial,frame,generation_ms,transform_ms,clip_ms,project_ms,lighting_ms,emit_ms,faces,clock_intervals");
+        if(!f)return 0;
+        for(int i=0;i<n;i++){
+            const CpuRow &r=cpuRows[i];fprintf(f,"%d,%d",trial,i);
+            for(int j=0;j<6;j++)fprintf(f,",%.6f",r.ms[j]);
+            fprintf(f,",%d,%d\n",r.faces,r.marks);
+        }
+    }else if(diagnostic==SYNC_PASS){
+        f=diagFile("FENCES",trial,"trial,frame,pass,submit_ms,end_ms,lock_ms,restart_ms");
+        if(!f)return 0;
+        static const char *names[]={"sky","opaque","layers","water_fx","title"};
+        for(int i=0;i<n;i++)for(int j=0;j<5;j++){
+            const StageRow &s=stageRows[i];
+            const WaitRow &w=waitRows[i*4+(j<4?j:3)];
+            fprintf(f,"%d,%d,%s,%.6f,%.6f,%.6f,%.6f\n",trial,i,names[j],s.ms[4+j],
+                    j==4?s.ms[9]:w.end,j==4?s.ms[10]:w.lock,j==4?0.:w.restart);
+        }
+    }else{
+        f=diagFile("MATERIAL",trial,"trial,pass,source,texture,frames,selects,select_ms,draws,draw_ms,triangles,projected_pixels,screens_per_frame");
+        if(!f)return 0;
+        for(int p=0;p<7;p++)for(int m=0;m<30;m++)for(int t=0;t<30;t++){
+            const MaterialRow &r=materialRows[p][m][t];
+            if(!r.calls&&!r.selections)continue;
+            fprintf(f,"%d,%s,%d,%d,%d,%d,%.6f,%d,%.6f,%d,%.3f,%.7f\n",trial,passNames[p],m-1,t-1,n,
+                    r.selections,r.select,r.calls,r.draw,r.triangles,r.area,n?r.area/(double)width/height/n:0.);
+        }
+        if(!closeDiag(f))return 0;
+        f=diagFile("STATES",trial,"trial,state,calls,elapsed_ms");
+        if(!f)return 0;
+        for(int k=0;k<37;k++)if(stateRows[k].calls)
+            fprintf(f,"%d,%s,%d,%.6f\n",trial,stateNames[k],stateRows[k].calls,stateRows[k].elapsed);
+    }
+    return closeDiag(f);
+}

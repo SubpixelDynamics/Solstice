@@ -28,7 +28,7 @@ static void score(const Timing &t,int trial){
   trial,n*1000./t.wall,low,t.wall/n,tri*1000./t.wall,allocated);
  for(int j=0;j<3;j++){
     sectionMS[j]+=sections[j];sectionN[j]+=lengths[j];
-    fprintf(summaryFile,"  %s %.2f fps\n",j==0?"Arcade":j==1?"Canal":"Orrery",sections[j]>0?lengths[j]*1000./sections[j]:0);
+    fprintf(summaryFile,"  %s %.2f fps\n",segments[city][j],sections[j]>0?lengths[j]*1000./sections[j]:0);
  }
  durable(summaryFile);
  note("SCORE trial=%d fps=%.4f low=%.4f tris_s=%.0f",trial,n*1000./t.wall,low,tri*1000./t.wall);

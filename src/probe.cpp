@@ -15,7 +15,7 @@
 #include <float.h>
 #include "model.h"
 
-#define VERSION "solbench-1.0"
+#define VERSION "solbench-1.5"
 #include "../build/identity.h"
 #ifdef PROBE_MOCK
 #define ATI_DLL "probemock.dll"
@@ -50,6 +50,17 @@ static double nowMS(void)
     LARGE_INTEGER n;if(frequency.QuadPart && QueryPerformanceCounter(&n))return (double)n.QuadPart*1000.0/(double)frequency.QuadPart;
     return (double)GetTickCount();
 }
+// Independent host-side stage intervals. No mid-frame driver flushes.
+struct StageRow {double ms[12];int calls,states,culled;};
+static StageRow stageRows[10000],*recording;
+static double stageStart;
+static void markStage(int stage){
+    if(recording){
+        double t=nowMS();
+        recording->ms[stage]+=t-stageStart;stageStart=t;
+    }
+}
+#include "diagnostics.h"
 static LONG lastError;
 static int error(const char *where,LONG code)
 {
@@ -118,7 +129,18 @@ struct Device {
 } dev;
 static int state(C3D_ERSID id,void *data)
 {
-    C3D_EC ec=api.ContextSetState(dev.context,id,data);return ec?error(stateNames[id],ec):1;
+    if(recording)recording->states++;
+    int measure=recording&&diagnostic==MATERIALS;
+    double before=measure?nowMS():0.;
+    C3D_EC ec=api.ContextSetState(dev.context,id,data);
+    if(measure){
+        double elapsed=nowMS()-before;
+        stateRows[id].calls++;stateRows[id].elapsed+=elapsed;
+        if(currentMaterial&&id==C3D_ERS_TMAP_SELECT){
+            currentMaterial->selections++;currentMaterial->select+=elapsed;
+        }
+    }
+    return ec?error(stateNames[id],ec):1;
 }
 static int val(C3D_ERSID id,unsigned v) {return state(id,&v);}
 static int endRender(void)
@@ -200,6 +222,7 @@ static int bindTarget(void)
     r.left=r.top=0;r.right=width;r.bottom=height;
     return state(C3D_ERS_SURF_DRAW_PTR,&dev.drawPtr)&&val(C3D_ERS_SURF_DRAW_PITCH,dev.pitch)&&val(C3D_ERS_SURF_DRAW_PF,dev.displayFormat)&&state(C3D_ERS_SURF_VPORT,&r);
 }
+static int useFill;
 static int depthClear(int method)
 {
     DDSURFACEDESC d;DDBLTFX fx;HRESULT hr;unsigned bytes;
@@ -268,12 +291,59 @@ static int loadBank(void)
     static int loaded;char path[MAX_PATH];unsigned hash=2166136261u,i;
     if(loaded)return 1;
     if(!GetModuleFileNameA(NULL,path,sizeof(path))||!strrchr(path,'\\')||strlen(path)>MAX_PATH-14)return 0;
-    strcpy(strrchr(path,'\\')+1,"QUALITY.DAT");
-    FILE *f=fopen(path,"rb");if(!f)return error("QUALITY.DAT open",errno);
+    strcpy(strrchr(path,'\\')+1,city==4?"JUNGLE.DAT":city?"CITY.DAT":"QUALITY.DAT");
+    FILE *f=fopen(path,"rb");if(!f)return error("texture bank open",errno);
     size_t n=fread(bank,1,sizeof(bank),f);int extra=fgetc(f);fclose(f);
+    if(city==2||city==3){
+        const int *slots=city==2?SKYslots:DEEPslots;
+        strcpy(strrchr(path,'\\')+1,city==2?"SKY.DAT":"DEEP.DAT");
+        FILE *patch=fopen(path,"rb");
+        if(!patch)return error("flight artwork open",errno);
+        int ok=1;
+        for(int j=0;slots[j]>=0;j++){
+            int m=slots[j];
+            for(int k=0;k<2;k++){
+                const int *offset=k?rgbOffset:vqOffset;
+                size_t size=offset[m+1]-offset[m];
+                if(fread(bank+offset[m],1,size,patch)!=size)ok=0;
+            }
+        }
+        if(fgetc(patch)!=EOF)ok=0;
+        fclose(patch);
+        if(!ok)return error("flight artwork size",0);
+    }
     for(i=0;i<n;++i){hash^=bank[i];hash*=16777619u;}
-    if(n!=sizeof(bank)||extra!=EOF||hash!=BANKHASH)return error("QUALITY.DAT integrity",hash);
+    if(n!=sizeof(bank)||extra!=EOF||hash!=(city==4?JUNGLEHASH:city==3?DEEPHASH:city==2?SKYHASH:city?CITYHASH:BANKHASH))return error("texture bank integrity",hash);
     loaded=1;return 1;
+}
+// Optional RGB565 derivatives. Build the chain before timing and keep
+// the source bytes for the same residency readback as the original bank.
+static BYTE derived[2][175000];
+static const WORD *rgbLevel(int m,int size){
+    const BYTE *p=bank+rgbOffset[m];
+    for(int n=original[m];n>size;n/=2)p+=levelBytes(n,0);
+    return (const WORD*)p;
+}
+static int sat(int x,int limit){return x<limit?x:limit;}
+static const BYTE *derive(int index,int size,int levels){
+    BYTE *dest=derived[index-27];
+    int sun=index==27;
+    int light=lightCount?5%lightCount:0;
+    for(int l=0;l<levels;l++,size/=2){
+        const WORD *a=rgbLevel(sun?6:2,size),*b=rgbLevel(light?14+light:13,size);
+        WORD *out=(WORD*)dest;
+        for(int j=0;j<size*size;j++){
+            int r=a[j]>>11,g=(a[j]>>5)&63,blue=a[j]&31;
+            if(sun){r*=5;g=g*5*250/255;blue=blue*5*196/255;}
+            else{
+                r=(r*(b[j]>>11)*2+15)/31;g=(g*((b[j]>>5)&63)*2+31)/63;
+                blue=(blue*(b[j]&31)*2+15)/31;
+            }
+            out[j]=(WORD)((sat(r,31)<<11)|(sat(g,63)<<5)|sat(blue,31));
+        }
+        dest+=levelBytes(size,0);
+    }
+    return derived[index-27];
 }
 static int makeTexture(Texture *t,const Test *c)
 {
@@ -291,10 +361,16 @@ static int makeTexture(Texture *t,const Test *c)
     if(!data||!linear){free(data);free(linear);return error("CPU texture allocation",total);}
     if(!loadBank()){free(data);free(linear);return 0;}
     int index=c->pattern,vq=c->format==20;
-    const BYTE *p=bank+(vq?vqOffset[index]:rgbOffset[index]);
+    const BYTE *p;
+    if(index>=27){
+        if(index>28||vq||total>sizeof(derived[0])){free(data);free(linear);return error("derived texture extent",total);}
+        p=derive(index,w,t->levels);
+    }else{
+    p=bank+(vq?vqOffset[index]:rgbOffset[index]);
     if(vq){memcpy(t->book,p,2048);p+=2048;}
     for(int n=original[index];n>c->size;n/=2)p+=levelBytes(n,vq);
     if(p+total>bank+sizeof(bank)){free(data);free(linear);return error("bank extent",total);}
+    }
     memcpy(data,p,total);t->expected=p;
     free(linear);
     for(l=0;l<(c->placed?t->levels:1);++l){
@@ -361,10 +437,13 @@ static int beginRender(void)
 }
 static int submit(int offset,int count,int drawAPI=0)
 {
+    if(recording)recording->calls++;
+    double stamp=currentMaterial?nowMS():0.;
     C3D_EC ec;
     if(drawAPI==1 && api.RenderPrimStrip)ec=api.RenderPrimStrip(vertices+offset,count);
     else if(drawAPI==2 && api.RenderPrimMesh)ec=api.RenderPrimMesh(vertexPointers+offset,meshIndices,count);
     else ec=api.RenderPrimList(vertexPointers+offset,count);
+    if(currentMaterial)measureDraw(vertexPointers+offset,count,nowMS()-stamp);
     return ec?error("RenderPrim",ec):1;
 }
 static void geometry(const Test *c,int validation)
@@ -506,12 +585,73 @@ static V camera(V a){
     return V(R.x*p.x+R.y*p.y+R.z*p.z,U.x*p.x+U.y*p.y+U.z*p.z,F.x*p.x+F.y*p.y+F.z*p.z);
 }
 static float clamp(float a){return a<0?0:a>1?1:a;}
+// Distances for ornaments use the entire group, not the individual triangles.
+static float reach(float distance,float start,float end){
+    float v=clamp((end-distance)/(end-start));
+    return v*v*(3-2*v);
+}
+static unsigned dimRGB(unsigned col,float amount){
+    if(amount>=1)return col;
+    return ((unsigned)(((col>>16)&255)*amount)<<16)|
+           ((unsigned)(((col>>8)&255)*amount)<<8)|(unsigned)((col&255)*amount);
+}
+// A conservative bounding sphere rejects only groups wholly outside the
+// camera frustum. The same test also works in the reflected coordinate system.
+static int inView(V center,float radius){
+    V p=camera(center);
+    return p.z+radius>=.55f && fabs(p.x)*382<=320*p.z+500*radius &&
+        fabs(p.y)*382<=240*p.z+452*radius;
+}
+// Only solid, previously emitted convex quads may hide later faces.
+// Require a strict depth gap and an interior margin on every edge.
+struct Blocker { float x[4],y[4],c[4],farZ; };
+static Blocker blocks[8];
+static int blockCount,culled;
+static int hidden(const C3D_VTCF *v,int n,int m){
+    float nearZ=v[0].z,farZ=nearZ;
+    for(int j=1;j<n;j++){if(v[j].z<nearZ)nearZ=v[j].z;if(v[j].z>farZ)farZ=v[j].z;}
+    for(int k=0;k<blockCount;k++){
+        const Blocker &b=blocks[k];
+        if(nearZ<=b.farZ+4)continue;
+        int inside=1;
+        for(int i=0;i<4&&inside;i++)for(int p=0;p<n;p++)
+            if(b.x[i]*v[p].x+b.y[i]*v[p].y<=b.c[i]){inside=0;break;}
+        if(inside){culled++;return 1;}
+    }
+    if(n==4&&blockCount<8&&m>0&&m<=11&&m!=5&&m!=6){
+        float a=0;
+        for(int h=0;h<4;h++)a+=v[h].x*v[(h+1)%4].y-v[h].y*v[(h+1)%4].x;
+        if(fabs(a)>width*height*.06f){
+            Blocker &b=blocks[blockCount];float sign=a>0?1.f:-1.f;
+            b.farZ=farZ;
+            for(int e=0;e<4;e++){
+                b.x[e]=sign*(v[e].y-v[(e+1)%4].y);
+                b.y[e]=sign*(v[(e+1)%4].x-v[e].x);
+                b.c[e]=b.x[e]*v[e].x+b.y[e]*v[e].y+(float)(fabs(b.x[e])+fabs(b.y[e]));
+            }
+            blockCount++;
+        }
+    }
+    return 0;
+}
+static inline void project(C3D_VTCF &v,V p,float w,const Point &q){
+        v.x=width*clamp(.5f+(382.0f/640)*p.x*w);v.y=height*clamp(.5f-(382.0f/480)*p.y*w);
+        v.z=63500-34500*w;v.w=.5f*w;v.s=q.u*v.w;v.t=q.v*v.w;
+}
+static float emission=1;
 static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs=1,float du=0,float dv=0){
+    FaceClock timer;
+    if(extended&&(m==6||m==13||m==26)&&emission<1){
+        col=dimRGB(col,emission);if(!col)return;
+    }
     Point tmp[2][12],*q=tmp[0];int n=4,i;
     q[0].p=camera(a);q[1].p=camera(b);q[2].p=camera(c);q[3].p=camera(d);
+    if(cpu)cpuPart(2);
     if(q[0].p.z<.55f&&q[1].p.z<.55f&&q[2].p.z<.55f&&q[3].p.z<.55f)return;
     q[0].u=q[3].u=du;q[1].u=q[2].u=du+us;
     q[0].v=q[1].v=dv;q[2].v=q[3].v=dv+vs;
+    // The lily-pad fan uses a repeated fourth vertex.
+    if(extended&&city==4&&m==3&&a.x==d.x&&a.y==d.y&&a.z==d.z)n=3;
     for(int s=0;s<5;++s){
         float distances[12];int inside=0;
         for(i=0;i<n;++i){distances[i]=plane(q[i].p,s);if(distances[i]>=0)inside++;}
@@ -528,12 +668,14 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
         }
         n=k;q=dst;if(n<3)return;
     }
-    if(count[m]+3*(n-2)>12288){overflow=1;return;}
+    if(cpu)cpuPart(5);
     // Derive the second set of texture coordinates from the original face,
     // independent of its base material tiling. Preserve the exact depth.
     int lm=0;
     float lu=0,lv=0,ls=1,lt=1;
-    if(m==3&&a.y<.12f&&us==2){
+    if(city){
+        if(m==9||m==3)lm=15+((int)fabs(a.z*.1f)+int(a.x>0)*3)%9;
+    }else if(m==3&&a.y<.12f&&us==2){
         lm=a.x<0?23:15;
         lv=(a.z+14)/72;lt=4.0f/72;
     }else if((m==3||m==4)&&a.y>5.7f&&a.y<11.8f&&us==1){
@@ -547,22 +689,45 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     else if(m==8){lm=21;lu=du;ls=us;}
     else if(m==3)lm=22;
     if(mirror||!lightCount)lm=0;
+    // Slot 11 is used only by the title page, never by world geometry.
+    if((tune&BAKE)&&lm==19&&us==1&&vs==1&&du==0&&dv==0){m=11;lm=0;}
+    if(count[m]+3*(n-2)>12288){overflow=1;return;}
     if(lm&&count[lm]+3*(n-2)>12288){overflow=1;return;}
     C3D_VTCF proj[12];
+    if(cpu){
+        cpuPart(3);
+        for(int h=0;h<n;h++)project(proj[h],q[h].p,1/q[h].p.z,q[h]);
+        cpuPart(4);
+    }
     for(i=0;i<n;++i){
         C3D_VTCF &v=proj[i];V p=q[i].p;float w=1/p.z;
-        v.x=width*clamp(.5f+(382.0f/640)*p.x*w);v.y=height*clamp(.5f-(382.0f/480)*p.y*w);
-        v.z=63500-34500*w;v.w=.5f*w;v.s=q[i].u*v.w;v.t=q[i].v*v.w;
+        if(!cpu)project(v,p,w,q[i]);
         float fade=.74f*clamp((p.z-12)/55);
         v.r=((col>>16)&255)*(mirror?.47f:1.0f);v.g=((col>>8)&255)*(mirror?.65f:1.0f);v.b=(col&255)*(mirror?.81f:1.0f);
-        if(m!=6&&m!=7&&m!=10&&m!=5&&m!=13&&m!=26&&m!=24&&m!=27){
+        if(!city&&m!=6&&m!=7&&m!=10&&m!=5&&m!=13&&m!=26&&m!=24&&m!=27){
             float nearZ=eye.z+F.z*p.z+R.z*p.x+U.z*p.y;
             float sunlit=clamp((nearZ-7)*.18f);
             float shade=.42f+.43f*sunlit+.13f*C(nearZ*1.35f+clockT*7);
             v.r*=shade;v.g*=shade*.96f;v.b*=.62f+shade*.38f;
         }
-        v.a=m==5?(choice[REFLECT]?126.0f:232.0f):m==13?78.0f:255*(1-fade);
+        if(city){
+            fade=city==4?.8f*clamp((p.z-9)/56):city==3?.96f*clamp((p.z-5)/40):.87f*clamp((p.z-9)/64);
+            if(extended){
+                if(city==4)fade=.80f*clamp((p.z-11)/75);
+                else if(city==3)fade=.96f*clamp((p.z-7)/54);
+                else fade=.87f*clamp((p.z-11)/(city==2?108.f:84.f));
+            }
+            if(city==4&&m!=5&&m!=6&&m!=13&&m!=26){
+                float z0=eye.z+F.z*p.z+R.z*p.x+U.z*p.y;
+                float shade=.83f+.15f*C(z0*1.51f+p.x*.91f);
+                v.r*=shade;v.g*=.26f+.74f*shade;v.b*=.85f;
+            }
+            if(mirror){v.r*=1.6f;v.g*=.99f;v.b*=.85f;}
+        }
+        v.a=m==5?(choice[REFLECT]?(city==4?126.f:city?144.f:126.0f):232.0f):m==13?(city?205.f:78.0f):255*(1-fade);
     }
+    if(cpu)cpuPart(5);
+    if((tune&OCC)&&hidden(proj,n,m))return;
     for(i=2;i<n;++i){
         float area=(proj[i-1].x-proj[0].x)*(proj[i].y-proj[0].y)-(proj[i-1].y-proj[0].y)*(proj[i].x-proj[0].x);
         if(area>-.45f&&area<.45f)continue;
@@ -594,7 +759,9 @@ static void slab(int m,float x,float y,float z,float w,float h,float d,unsigned 
 }
 static void glow(V p,float w,float h,unsigned col){
     if(!rich||mirror)return;
-    V x=R*w,y=U*h;face(6,p-x+y,p+x+y,p+x-y,p-x-y,col);
+    float uv=1;
+    if(tune&GLOW){uv=.69f;w*=uv;h*=uv;}
+    V x=R*w,y=U*h;face(6,p-x+y,p+x+y,p+x-y,p-x-y,col,uv,uv,(1-uv)*.5f,(1-uv)*.5f);
 }
 static void pillar(float x,float z,float h){
     slab(3,x,0,z,.94f,.66f,.94f);
@@ -613,6 +780,7 @@ static void pillar(float x,float z,float h){
 static V arc(float r,float t,float z){return V(r*C(t),5.8f+r*S(t),z);}
 static void arch(float z){
     const int steps[]={5,9,14,28};int slices=steps[choice[GEOM]];
+    if((tune&LOD)&&fabs(z-eye.z)>19&&slices>9)slices=9;
     for(int i=0;i<slices;++i){
         float a=i*pi/slices,b=(i+1)*pi/slices;
         face(3,arc(5.9f,a,z-.44f),arc(5.9f,b,z-.44f),arc(4.52f,b,z-.44f),arc(4.52f,a,z-.44f));
@@ -621,10 +789,12 @@ static void arch(float z){
     }
 }
 static void tower(float x,float z,float h,float w){
+    if((extended||(tune&LOD))&&!inView(V(x,h*.5f+4,z),h*.5f+8))return;
     slab(9,x,0,z,w,h,w,0xdca8ca);slab(1,x,h,z,w*1.15f,.65f,w*1.15f);
     slab(7,x,h+.65f,z,w*.75f,1.8f,w*.75f);
-    for(int i=0;i<6;++i){
-        float a=pi*i/3,b=pi*(i+1)/3;
+    int sides=((tune&LOD)&&camera(V(x,h,z)).z>33)?4:6;
+    for(int i=0;i<sides;++i){
+        float a=sides==6?pi*i/3:pi*i/2,b=sides==6?pi*(i+1)/3:pi*(i+1)/2;
         V p(x,h+2.45f,z),top=p+V(0,w*3,0);
         face(1,top,top,p+V(w*C(a),0,w*S(a)),p+V(w*C(b),0,w*S(b)),i%2?0xffd086:0xbe789a);
     }
@@ -644,6 +814,11 @@ static void engine(){
         V ex(C(t),0,S(t)),ey(-S(t)*C(tilt),S(tilt),C(t)*C(tilt));
         float r=2.35f+l*.68f;
         const int segments[]={8,16,32,96};int rings=segments[choice[GEOM]];
+        if(tune&LOD){
+            float distance=camera(o).z;
+            if(distance>13&&rings>16)rings=16;
+            if(distance>28&&rings>8)rings=8;
+        }
         for(int i=0;i<rings;++i){
             float a=pi*i*2/rings,b=pi*(i+1)*2/rings;
             V p=orbit(a,r,ex,ey,o),q=orbit(b,r,ex,ey,o);
@@ -693,7 +868,7 @@ static void world(){
     int i,j;
     for(i=0;i<=5;++i){
         float z=-12+i*5.0f;
-        if((z-eye.z)*F.z-eye.x*F.x+13+6*F.y<0)continue;
+        if(extended?!inView(V(0,5.8f,z+2.5f),10):(z-eye.z)*F.z-eye.x*F.x+13+6*F.y<0)continue;
         for(j=-1;j<=1;j+=2){
             pillar(j*5.2f,z,5.8f);
             if(i<5){
@@ -712,12 +887,12 @@ static void world(){
     for(i=0;i<11;++i){
         float z=15+i*4.0f;
         for(j=-1;j<=1;j+=2){
-            if(i%2==0&&(z-eye.z)*F.z+(j*11-eye.x)*F.x+12>0){
+            if(i%2==0&&(extended?inView(V(j*11.f,4,z+3),8):(z-eye.z)*F.z+(j*11-eye.x)*F.x+12>0)){
                 pillar(j*11.0f,z,7.8f);
                 if(i<10)slab(1,j*11.0f,7.8f,z+4,.95f,.9f,4);
                 if(!mirror)silk(j*10.2f,z+1,2,5);
             }
-            if(!mirror&&(z-eye.z)*F.z+(j*18-eye.x)*F.x+16>0)tower(j*(15.0f+(i*7)%8),z+2,7.0f+(i*13)%11,1.5f+(i%3)*.44f);
+            if(!mirror&&(extended||(z-eye.z)*F.z+(j*18-eye.x)*F.x+16>0))tower(j*(15.0f+(i*7)%8),z+2,7.0f+(i*13)%11,1.5f+(i%3)*.44f);
         }
     }
     if(!mirror&&choice[GEOM])for(i=-7;i<=7;++i)tower(i*4.4f,57.0f+(i*i)%7,5.0f+(i*i*13)%14,1.6f);
@@ -747,7 +922,7 @@ static void world(){
     if(mirror)return;
     for(i=0;i<18;++i){
         float z=-14+i*4.0f;
-        if((z-eye.z)*F.z-eye.x*F.x+15<0)continue;
+        if(extended?!inView(V(0,1,z+2),13):(z-eye.z)*F.z-eye.x*F.x+15<0)continue;
         for(j=-1;j<=1;j+=2){
             float a=3.2f*j,b=11.8f*j;
             face(3,V(a,.11f,z),V(b,.11f,z),V(b,.11f,z+4),V(a,.11f,z+4),0xd6b7b6,2,1);
@@ -793,6 +968,9 @@ static void travel(){
     V right(cs,0,-sn),up(-sp*sn,cp,-sp*cs);
     R=right*C(v[5])+up*S(v[5]);U=up*C(v[5])-right*S(v[5]);
 }
+#include "city.h"
+#include "flights.h"
+#include "jungle.h"
 static int page(int m,float x,float y,float w,float h,float s,float t,float u,float v,unsigned rgb){
     quad(vertices,x,y,x+w,y+h,64000,rgb,255,1,1);
     for(int j=0;j<6;++j){
@@ -801,58 +979,129 @@ static int page(int m,float x,float y,float w,float h,float s,float t,float u,fl
         p.s=s+u*((p.x-x)/w);p.t=t+v*((p.y-y)/h);p.x*=width/640.f;p.y*=height/480.f;
         vertexPointers[j]=&p;
     }
+    trackMaterial(m==11?6:0,m,m);
     tris+=2;return state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(m)].handle)&&submit(0,6);
 }
 static int prepare(const Test *test,float time){
-    clockT=time;rich=test->effects;travel();tris=overflow=mirror=0;
+    blockCount=culled=0;emission=1;clockT=time;rich=test->effects;if(city==4)jungleTravel();else if(city==3)diveCamera();else if(city==2)flyCamera();else if(city)cityTravel();else travel();tris=overflow=mirror=0;
     memset(count,0,sizeof(count));
-    if(choice[REFLECT]){mirror=1;if(choice[REFLECT]==2)world();else engine();mirror=0;}
-    world();
+    if((city<2||city==4)&&choice[REFLECT]){mirror=1;if(city==4)jungle();else if(city)metropolis();else if(choice[REFLECT]==2)world();else engine();mirror=0;}
+    if(city==4)jungle();else if(city==2)skyway();else if(city==3)trench();else if(city)metropolis();else world();
     if(overflow)return error("Solstice batch capacity",0);
     return 1;
 }
-static int render(const Test *,float time){
-    if(!val(C3D_ERS_Z_MODE,C3D_EZMODE_OFF))return 0;
+static int background(){
+    if(!val(C3D_ERS_Z_MODE,(tune&LATE)?C3D_EZMODE_TESTON:C3D_EZMODE_OFF))return 0;
     float offset=2.4f+angle/(2*pi);
     if(!page(0,0,0,640,480,offset,.31f-F.y*.44f,.26f,.48f,0xffffff))return 0;
     V sun(.39f,.3f,.88f);
     float sz=F.x*sun.x+F.y*sun.y+F.z*sun.z;
-    if(sz>.4f){
+    if((city==1||city==2)&&choice[DETAIL]){
+        // Celestial disc at infinity, drawn before opaque geometry.
+        V moon(.025f,.29f,.957f);
+        float front=F.x*moon.x+F.y*moon.y+F.z*moon.z;
+        if(front>.45f){
+            float x=320+382*(R.x*moon.x+R.y*moon.y+R.z*moon.z)/front;
+            float y=240-382*(U.x*moon.x+U.y*moon.y+U.z*moon.z)/front;
+            if(x>-120&&x<760&&y>-120&&y<600){
+                if(!val(C3D_ERS_ALPHA_DST,1))return 0;
+                if(!page(6,x-167,y-167,334,334,0,0,1,1,0xff3521))return 0;
+                if(!page(14,x-77,y-77,154,154,0,0,1,1,0xffb452))return 0;
+                if(!val(C3D_ERS_ALPHA_DST,0))return 0;
+            }
+        }
+    }
+    if((!city||city==4)&&sz>.4f){
         float sx=320+382*(R.x*sun.x+R.y*sun.y+R.z*sun.z)/sz;
         float sy=240-382*(U.x*sun.x+U.y*sun.y+U.z*sun.z)/sz;
         if(sx>-200&&sx<840&&sy>-200&&sy<680){
             if(!val(C3D_ERS_ALPHA_DST,1))return 0;
             if(!page(6,sx-184,sy-184,368,368,0,0,1,1,0xffb441))return 0;
-            for(int b=0;b<5;++b)if(!page(6,sx-68,sy-68,136,136,0,0,1,1,0xffffac))return 0;
+            if(tune&SUN){
+                if(!page(27,sx-68,sy-68,136,136,0,0,1,1,0xffffff))return 0;
+            }else for(int b=0;b<5;++b)if(!page(6,sx-68,sy-68,136,136,0,0,1,1,0xffffac))return 0;
             if(!val(C3D_ERS_ALPHA_DST,0))return 0;
         }
+    }
+    return 1;
+}
+// Stable near-to-far bins preserve batching and leave blended layers alone.
+static int sorted[4096];
+static void frontOrder(int m,int n){
+    int sizes[16]={0},bin[4096],j;
+    for(j=0;j<n;j+=3){
+        C3D_VTCF *p=list[m]+j;
+        int b=(int)((p[0].w+p[1].w+p[2].w)*50);
+        bin[j/3]=b>15?0:15-b;
+        sizes[bin[j/3]]++;
+    }
+    int sum=0;
+    for(j=0;j<16;j++){int v=sizes[j];sizes[j]=sum;sum+=v;}
+    for(j=0;j<n;j+=3)sorted[sizes[bin[j/3]]++]=j;
+}
+// Never lock a surface while a CIF render is active. Close the pass,
+// wait on the backbuffer, then reopen the same context with state intact.
+static int finishPass(int index){
+    markStage(index);
+    if(diagnostic!=SYNC_PASS)return 1;
+    double a=nowMS();
+    if(!endRender())return 0;
+    double b=nowMS();
+    if(!completion())return 0;
+    double c=nowMS();
+    if(!beginRender())return 0;
+    double d=nowMS();
+    if(waitFrame){
+        WaitRow &w=waitFrame[index-4];w.end=b-a;w.lock=c-b;w.restart=d-c;
+        stageStart=d;
+    }
+    return 1;
+}
+static int render(const Test *,float time){
+    if(!(tune&LATE)){
+        if(!background())return 0;
+        if(!finishPass(4))return 0;
     }
     if(!val(C3D_ERS_LOD_BIAS_LEVEL,choice[BIAS]))return 0;
 
     if(!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON_WRITEZ))return 0;
-    C3D_COLOR haze;SET_CIF_COLOR(haze,199,102,113,0);
+    C3D_COLOR haze;if(city==4){SET_CIF_COLOR(haze,135,185,139,0);}else if(city==3){SET_CIF_COLOR(haze,3,60,96,0);}else if(city==2){SET_CIF_COLOR(haze,174,75,127,0);}else if(city){SET_CIF_COLOR(haze,61,48,125,0);}else{SET_CIF_COLOR(haze,199,102,113,0);}
     if(!state(C3D_ERS_FG_CLR,&haze)||!val(C3D_ERS_FOG_EN,choice[FOG]))return 0;
-    static const int order[]={1,2,3,4,7,8,9,10,24,27,5,13,6,26};
-    for(int i=0;i<14;++i){
+    static const int order[]={1,2,3,4,7,8,9,10,11,24,27,5,13,6,26};
+    for(int i=0;i<15;++i){
         int m=order[i],n=count[m];
+        if(city==4&&(m==24||m==5)){
+            int leaves=m==24;
+            if(!val(C3D_ERS_TMAP_TEXOP,leaves?1:0)||!val(C3D_ERS_TMAP_FILTER,leaves?(choice[MIPS]?3:0):(choice[MIPS]?5:2)))return 0;
+        }
         if(m==5){
+            if(!finishPass(5))return 0;
             if(!val(C3D_ERS_LOD_BIAS_LEVEL,0))return 0;
+            if(tune&LATE){
+                if(!val(C3D_ERS_FOG_EN,0)||!background())return 0;
+                if(!finishPass(4))return 0;
+            }
     // Reuse the clipped vertices so the second pass hits identical depth samples.
     // With both color blend factors, half grey is neutral.
     if(!val(C3D_ERS_FOG_EN,0)||!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON)||
        !val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_EQUAL)||!val(C3D_ERS_ALPHA_SRC,2)||!val(C3D_ERS_ALPHA_DST,2))return 0;
     static const int layers[][3]={{3,12,4},{9,12,3},{8,14,5},{2,14,3},{23,13,1},{15,15,1},{16,16,1},{17,17,1},{18,18,1},{19,19,1},{20,20,1},{21,21,1},{22,22,1}};
-    for(int k=0;k<13;k++){
-        int base=layers[k][0],layer=layers[k][1],scale=layers[k][2];
-        if(k<4&&!choice[DETAIL])continue;
+    // Reuse the pillar detail pass for the baked subset, too.
+    for(int pass=0;pass<13+((tune&BAKE)?1:0);pass++){
+        int k=pass==13?3:pass;
+        int base=pass==13?11:layers[k][0],layer=layers[k][1],scale=layers[k][2];
+        if(k<4&&(!choice[DETAIL]||(city==4?k==2:city&&k!=1)))continue;
         if(k>=4){if(!lightCount)continue;int which=(k-4)%lightCount;layer=which?14+which:13;}
+        trackMaterial(k<4?2:3,base,layer);
         if(!state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(layer)].handle))return 0;
         for(int first=0;first<count[base];first+=192){
             int n=count[base]-first;if(n>192)n=192;
             int used=0;
             for(int j=0;j<n;j+=3){
                 C3D_VTCF *p=list[base]+first+j;
-                if(k<4 && p[0].w<.045f && p[1].w<.045f && p[2].w<.045f)continue;
+                // Keep detail through the transition to its low-frequency mip levels.
+                float cut=extended?.018f:.045f;
+                if(k<4 && p[0].w<cut && p[1].w<cut && p[2].w<cut)continue;
                 for(int h=0;h<3;h++){
                     C3D_VTCF &v=vertices[used];v=p[h];
                     v.s*=scale;v.t*=scale;
@@ -866,24 +1115,36 @@ static int render(const Test *,float time){
     }
     if(!val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_LEQUAL)||!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON_WRITEZ))return 0;
         }
+        if(m==5&&!finishPass(6))return 0;
         if(m==5&&(!val(C3D_ERS_FOG_EN,0)||!val(C3D_ERS_ALPHA_SRC,4)||!val(C3D_ERS_ALPHA_DST,5)))return 0;
         if(m==13&&(!val(C3D_ERS_ALPHA_DST,1)||!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON)))return 0;
         if(m==6&&!val(C3D_ERS_ALPHA_SRC,1))return 0;
         if(!n)continue;
-        if(!state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(m==13?25:m==27?23:m)].handle))return 0;
+        int texture=m==11?28:m==13?25:m==27?23:m;
+        trackMaterial(m==5?4:(m==13||m==6||m==26)?5:1,m,texture);
+        if(!state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(texture)].handle))return 0;
+        int sort=(tune&FRONT)&&i<11;
+        if(sort)frontOrder(m,n);
         for(int j=0;j<n;j+=192){
             int batch=n-j>192?192:n-j;
-            for(int a=0;a<batch;++a)vertexPointers[a]=list[m]+j+a;
+            if(sort){
+                for(int t=0;t<batch;t+=3){
+                    C3D_VTCF *src=list[m]+sorted[(j+t)/3];
+                    vertexPointers[t]=src;vertexPointers[t+1]=src+1;vertexPointers[t+2]=src+2;
+                }
+            }else for(int a=0;a<batch;++a)vertexPointers[a]=list[m]+j+a;
             if(!submit(0,batch))return 0;
         }
         tris+=n/3;
     }
+    if(!finishPass(7))return 0;
     float title=clamp((.145f-time)*21)+clamp((time-.93f)*22);
     if(title>0){
         unsigned l=(unsigned)(title*255);
         if(!val(C3D_ERS_Z_MODE,C3D_EZMODE_OFF)||!val(C3D_ERS_ALPHA_SRC,0)||!val(C3D_ERS_ALPHA_DST,5))return 0;
         quad(vertices,0,130*height/480.f,(float)width,(float)height,1,0,255,1,1);
         for(int ii=0;ii<6;++ii){vertices[ii].a=vertices[ii].t*title*244;vertexPointers[ii]=vertices+ii;}
+        trackMaterial(6,-1,-1);
         if(!submit(0,6)||!val(C3D_ERS_ALPHA_SRC,1)||!val(C3D_ERS_ALPHA_DST,1))return 0;
         tris+=2;
         if(!page(11,115,237,410,234,0,0,1,1,l*65793))return 0;
@@ -954,11 +1215,25 @@ static int diagnosticVertices(const Test *c,int capture)
 }
 
 #include "stats.h"
+static int writeStages(int trial,int framesDone){
+    char path[MAX_PATH];sprintf(path,"%s\\PROFILE.CSV",runDir);
+    FILE *f=fopen(path,trial==1?"w":"a");if(!f)return error("profile open",errno);
+    if(trial==1)fprintf(f,"trial,frame,prepare_ms,bind_ms,zclear_ms,state_begin_ms,sky_ms,opaque_ms,layers_ms,water_fx_ms,title_ms,end_ms,sync_ms,present_ms,draw_calls,state_calls,culled_faces\n");
+    for(int i=0;i<framesDone;i++){
+        StageRow &v=stageRows[i];fprintf(f,"%d,%d",trial,i);
+        for(int j=0;j<12;j++)fprintf(f,",%.6f",v.ms[j]);
+        fprintf(f,",%d,%d,%d\n",v.calls,v.states,v.culled);
+    }
+    durable(f);int ok=!ferror(f);return fclose(f)==0&&ok;
+}
 static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *status)
 {
     Timing t;int frame,i;double before,start;memset(&t,0,sizeof(t));geometry(c,0);
     BYTE *upload=NULL;if(c->kind==UPLOAD){DDSURFACEDESC d;if(!lockSurface(a->surface[0],&d))return 0;upload=(BYTE*)malloc(a->bytes);
         if(!upload){unlockSurface(a->surface[0]);return error("upload CPU copy",0);}memcpy(upload,d.lpSurface,a->bytes);if(!unlockSurface(a->surface[0])){free(upload);return 0;}}
+    if(trial>0&&diagnostic==MATERIALS){
+        memset(materialRows,0,sizeof(materialRows));memset(stateRows,0,sizeof(stateRows));
+    }
     start=nowMS();
     for(frame=0;frame<frames && pump();++frame){
         double frameStart=nowMS();slot=27*(frame%(1+choice[COPIES]));
@@ -971,18 +1246,29 @@ static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *statu
         t.upload+=nowMS()-before;}
         if(c->scene==2){
             float phase=trial==-2?(frame+.4f)/8.0f:trial<0?0.0f:(float)frame/(frames>1?frames-1:1);
-            before=nowMS();if(!Vault::prepare(c,phase))goto fail;t.submit+=nowMS()-before;
+            if(profiling&&trial>0){recording=stageRows+frame;memset(recording,0,sizeof(*recording));}
+            if(recording&&diagnostic==SYNC_PASS)waitFrame=waitRows+4*frame;
+            if(recording&&diagnostic==CPU_PARTS){
+                cpu=cpuRows+frame;memset(cpu,0,sizeof(*cpu));cpuStage=0;
+            }
+            before=nowMS();stageStart=cpuStart=before;
+            if(cpu&&useTSC)lastCycles=readCycles();
+            if(!Vault::prepare(c,phase))goto fail;
+            if(cpu)finishCPU(before);
+            markStage(0);if(recording)recording->culled=Vault::culled;t.submit+=nowMS()-before;
         }else{
             before=nowMS();if(!clearColor(0x202020,c->kind==CLEARTEST&&c->api))goto fail;t.clear+=nowMS()-before;
         }
-        before=nowMS();if(!bindTarget())goto fail;if(c->depth&&!depthClear(c->depth==2?2:1))goto fail;
+        before=nowMS();if(!bindTarget())goto fail;markStage(1);
+        if(c->depth&&!depthClear(c->depth==2||useFill?2:1))goto fail;
+        markStage(2);
         if(!baseState(c,pool+slot))goto fail;t.setup+=nowMS()-before;
         before=nowMS();if(!beginRender())goto fail;t.begin+=nowMS()-before;
         before=nowMS();
         if(c->fog&&c->id!=616&&c->id!=617&&!val(C3D_ERS_FOG_EN,1))goto fail;
         if(c->scene==2){
             float time=trial==-2?(frame+.4f)/8.0f:trial<0?0.0f:(float)frame/(frames>1?frames-1:1);
-            if(!Vault::render(c,time))goto fail;
+            markStage(3);if(!Vault::render(c,time))goto fail;markStage(8);
         }else if(c->scene){if(!hall(c,frame%4))goto fail;}
         else if(c->kind!=CLEARTEST){
             if(c->pattern>=0||c->gradient)fixture(c,frame%4);
@@ -997,8 +1283,8 @@ static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *statu
                 if(!submit(i,n))goto fail;
             }
         }
-        t.submit+=nowMS()-before;before=nowMS();if(!endRender())goto fail;t.end+=nowMS()-before;
-        before=nowMS();if(!completion())goto fail;t.sync+=nowMS()-before;
+        t.submit+=nowMS()-before;before=nowMS();if(!endRender())goto fail;t.end+=nowMS()-before;markStage(9);
+        before=nowMS();if(!completion())goto fail;t.sync+=nowMS()-before;markStage(10);
         if(trial==-2){
             DDSURFACEDESC shot;if(!lockSurface(dev.back,&shot))goto fail;
             note("WORKLOAD phase=%d hash=%08X",frame,hashPixels(&shot));
@@ -1008,13 +1294,28 @@ static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *statu
             if(holdMS){DWORD tick=GetTickCount();while(pump()&&GetTickCount()-tick<(DWORD)holdMS)Sleep(10);}
             continue;
         }
-        if(presentAll||c->id==14||c->id==15){before=nowMS();if(!present(c->blit))goto fail;t.present+=nowMS()-before;}Vault::spans[frame]=nowMS()-frameStart;Vault::loads[frame]=Vault::tris;t.triSum+=Vault::tris;++t.frames;
+        if(presentAll||c->id==14||c->id==15){before=nowMS();if(!present(c->blit))goto fail;t.present+=nowMS()-before;}markStage(11);recording=NULL;currentMaterial=NULL;waitFrame=NULL;Vault::spans[frame]=nowMS()-frameStart;Vault::loads[frame]=Vault::tris;t.triSum+=Vault::tris;++t.frames;
         /* Durable heartbeat between groups; omitted from sum of stage times. */
         if(GetTickCount()-lastTick>1000){note("HEARTBEAT id=%d trial=%d frame=%d",c->id,trial,frame);durable(logFile);lastTick=GetTickCount();}
     }
-    t.wall=nowMS()-start;free(upload);if(trial>0&&!aborted&&t.frames==frames)score(t,trial);if(trial>0&&!Vault::trace(c->id,trial,t.frames))return error("frame log",errno);if(fatal)return 0;if(trial!=-2)result(c,aborted?"ABORTED":status,trial,&t);return !aborted;
+    t.wall=nowMS()-start;free(upload);
+    if(profiling&&trial>0){
+        if(!writeDiag(trial,t.frames))return error("diagnostic write",errno);
+        if(!writeStages(trial,t.frames))return error("profile write",errno);
+        double inside=0;
+        for(int j=0;j<t.frames;j++)inside+=Vault::spans[j];
+        if(inside>0){
+            note("FRAME_TIME trial=%d frame_ms=%.4f outside_ms=%.4f frame_fps=%.4f",trial,inside,t.wall-inside,1000*t.frames/inside);
+            fprintf(summaryFile,"Pass %d   %.2f fps through present   %.3f ms outside frames in total\n",trial,1000*t.frames/inside,t.wall-inside);
+        }
+    }
+    if(trial>0&&!aborted&&t.frames==frames)score(t,trial);
+    if(trial>0&&!Vault::trace(c->id,trial,t.frames))return error("frame log",errno);
+    if(fatal)return 0;
+    if(trial!=-2)result(c,aborted?"ABORTED":status,trial,&t);
+    return !aborted;
 fail:
-    endRender();free(upload);t.wall=nowMS()-start;result(c,"FAILED_API",trial,&t);return 0;
+    recording=NULL;cpu=NULL;currentMaterial=NULL;waitFrame=NULL;endRender();free(upload);t.wall=nowMS()-start;result(c,"FAILED_API",trial,&t);return 0;
 }
 struct StateDomain {int id,count;unsigned cap1,cap2;};
 static int inventoryStates(void)
@@ -1127,9 +1428,20 @@ static int runCase(const Test *c)
             r=error("memory budget exceeded",required());goto done;
         }
         if(!bindTarget()||!depthClear(1)){r=0;goto done;}
+        if(tune&CLEARZ){
+            DDBLTFX fx;memset(&fx,0,sizeof(fx));fx.dwSize=sizeof(fx);fx.dwFillDepth=65535;
+            HRESULT hr=dev.z->lpVtbl->Blt(dev.z,NULL,NULL,NULL,DDBLT_DEPTHFILL|DDBLT_WAIT,&fx);
+            useFill=hr==DD_OK;
+            note("DEPTH_FILL probe=0x%08lX method=%s",hr,useFill?"DirectDraw":"CPU_fallback");
+        }
         for(i=0;i<c->residents;++i){
-            plain.pattern=i%27;if(!active[plain.pattern])continue;
-            plain.size=dims[plain.pattern];
+            if(i>=27&&(tune&(BAKE|SUN))){
+                if(i==27&&!(tune&SUN))continue;
+                plain.pattern=i;plain.format=4;plain.size=i==27?sunSize():bakedSize();
+            }else{
+                plain.pattern=i%27;if(!active[plain.pattern])continue;
+                plain.size=dims[plain.pattern];
+            }
             if(!makeTexture(pool+i,&plain)){r=0;goto done;}
             total+=pool[i].allocated;
         }
@@ -1150,7 +1462,7 @@ static int runCase(const Test *c)
     if(!c->residents)note("WORKSET count=%d bytes=%u",(texture?1:0)+(b.handle?1:0),a.allocated+b.allocated);
     if(c->pattern>=0||c->gradient||c->residents||(captureAll&&c->id>=300)){
         checkpoint("workload_capture");
-        if(captureAll){
+        if(captureAll&&!profiling){
             int saved=frames;frames=8;
             ok=bench(c,texture,b.handle?&b:NULL,-2,"CAPTURE");frames=saved;if(!ok){r=0;goto done;}
         }
@@ -1160,6 +1472,12 @@ static int runCase(const Test *c)
     {int saved=frames;frames=2;ok=bench(c,texture,b.handle?&b:NULL,-1,"WARMUP");frames=saved;}
     if(!ok){r=0;goto done;}
     for(trial=1;trial<=repeats && pump();++trial)if(!bench(c,texture,b.handle?&b:NULL,trial,r==1?"VERIFIED_SAMPLES":"API_OK_UNVERIFIED")){r=0;break;}
+    // PPM writes can leave a large deferred disk flush in the measured loop.
+    if(profiling&&captureAll&&ok&&!aborted&&!fatal&&c->scene==2){
+        checkpoint("post_timing_capture");
+        int saved=frames;frames=8;
+        ok=bench(c,texture,b.handle?&b:NULL,-2,"CAPTURE");frames=saved;if(!ok)r=0;
+    }
 done:
     checkpoint("resource_release");
     if(!resetContext()){fatal=1;r=0;}
@@ -1212,13 +1530,39 @@ static void usage(void){
         for(int j=0;menu[i].items[j]&&(i||j<3);j++)printf(" %s",menu[i].items[j]);
         puts("");
     }
+    puts("--opt base sky sun front glow textures clear bake lod cull blit all");
+    puts("--profile");
+    puts("--diag off sync material cpu");
+    puts("--range classic extended");
+    puts("--scene vault city sky deep jungle");
     puts("--frames 30..10000 --repeats 1..20 --capture --plan --demo");
 }
 int main(int argc,char **argv)
 {
     int i,dry=0;unsigned oldControl=_controlfp(0,0);WNDCLASSA wc;DWORD style;
-    makeCases();preset(0);interactive=argc==1;
+    extended=1;makeCases();preset(0);interactive=argc==1;
     for(i=1;i<argc;++i){int *out=NULL,lo=0,hi=100000;
+        if(!strcmp(argv[i],"--diag")){
+            if(++i==argc)return 2;
+            for(diagnostic=0;diagNames[diagnostic]&&stricmp(argv[i],diagNames[diagnostic]);diagnostic++);
+            if(!diagNames[diagnostic])return 2;
+            continue;
+        }
+        if(!strcmp(argv[i],"--profile")){profiling=1;continue;}
+        if(!strcmp(argv[i],"--opt")){if(++i==argc||!setTune(argv[i]))return 2;continue;}
+        if(!strcmp(argv[i],"--range")){
+            if(++i>=argc)return 2;
+            if(!stricmp(argv[i],"extended"))extended=1;
+            else if(!stricmp(argv[i],"classic"))extended=0;
+            else return 2;
+            continue;
+        }
+        if(!strcmp(argv[i],"--scene")){
+            if(++i>=argc)return 2;
+            for(city=0;city<5&&stricmp(argv[i],flightNames[city]);city++);
+            if(city>=5)return 2;
+            continue;
+        }
         if(!strcmp(argv[i],"--go"))continue;
         if(!strcmp(argv[i],"--demo")){autoShow=1;continue;}
         int k;for(k=0;k<ROWS;k++)if(!strcmp(argv[i],menu[k].flag))break;
@@ -1238,6 +1582,10 @@ int main(int argc,char **argv)
     }
     if(frames<30)return 2;
     if((interactive||autoShow)&&!panel(0))return 0;
+    if((city&&tune)||(choice[COPIES]&&(tune&(BAKE|SUN)))||((tune&BAKE)&&!choice[LIGHTS])){
+        fputs("Optimizations require Sun Vault. Baking needs lightmaps. Sun and bake need one resident set.\n",stderr);return 2;
+    }
+    if(diagnostic)profiling=1;
     plan();presentAll=1;
     if(dry){
         printf("%dx%d maps=%d local=%u total=%u passes=%d\n",width,height,mapCount,estimate,required(),choice[LOOP]?choice[LOOP]==1?3:10:repeats);
@@ -1245,6 +1593,22 @@ int main(int argc,char **argv)
     }
     if(!QueryPerformanceFrequency(&frequency))frequency.QuadPart=0;
     if(!startLogs()){fputs("Cannot create committed logs in current directory.\n",stderr);return 1;}configure(cases);machineInfo(argc,argv);checkpoint("startup");
+    note("OPTION --diag %s",diagNames[diagnostic]);
+    if(diagnostic){
+        fprintf(summaryFile,"DIAGNOSTIC %s - instrumented timings only. Exclude from benchmark ranking.\n",diagNames[diagnostic]);
+        if(diagnostic==SYNC_PASS)waitRows=(WaitRow*)calloc(4*frames,sizeof(WaitRow));
+        if(diagnostic==CPU_PARTS)cpuRows=(CpuRow*)calloc(frames,sizeof(CpuRow));
+        if((diagnostic==SYNC_PASS&&!waitRows)||(diagnostic==CPU_PARTS&&!cpuRows)){
+            error("diagnostic memory",errno);fatal=1;goto cleanup;
+        }
+        if(diagnostic==CPU_PARTS){
+            useTSC=testCycles();
+            note("CPU_CLOCK method=%s",useTSC?"TSC_scaled_to_QPC":"QPC_fallback");
+        }
+        double origin=nowMS(),ts=origin;
+        for(int tick=0;tick<4096;tick++)ts=nowMS();
+        note("CLOCK_DIAGNOSTIC mean_read_us=%.6f",(ts-origin)*1000/4096);
+    }
     _controlfp(_PC_53|_RC_NEAR,_MCW_PC|_MCW_RC);
     memset(&wc,0,sizeof(wc));wc.lpfnWndProc=events;wc.hInstance=GetModuleHandleA(NULL);wc.lpszClassName="CIFHardwareProbe";
     if(!RegisterClassA(&wc)){error("RegisterClass",GetLastError());fatal=1;goto cleanup;}
@@ -1260,6 +1624,7 @@ int main(int argc,char **argv)
     if(pump())runCase(cases);
 cleanup:
     checkpoint("device_close");closeDevice();if(window){if(IsWindowVisible(window))ShowCursor(TRUE);DestroyWindow(window);window=NULL;}
+    free(waitRows);free(cpuRows);
     _controlfp(oldControl,_MCW_PC|_MCW_RC);
     note("SUMMARY verified_samples=%d api_ok_unverified=%d failed=%d skipped=%d aborted=%d fatal=%d",verified,unverified,failures,skipped,aborted,fatal);
     if(!fatal&&!aborted)checkpoint("run_done");else checkpoint(aborted?"aborted":"fatal");

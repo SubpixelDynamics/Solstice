@@ -121,16 +121,26 @@ jobs:
           digest=$(sha256sum --binary "$zip")
           printf '%s  %s\n' "${digest%% *}" "$zip" | cmp - SHA256SUMS.txt
           cat > notes.md <<'NOTES'
-          Download the Solstice-Benchmark-Win98 ZIP below and extract it to a writable folder.
-          Start with FOUR.BAT on either card. Try RGB.BAT and DUAL.BAT next.
-          EIGHT.BAT requires 8 MB. Run BENCH.EXE for custom settings.
+          ## Testing on a real Rage Pro
 
-          Please report your card, CPU, clock, driver and any visual problems.
-          Include LOGS, CURRENT.TXT and LASTRUN.TXT after checking them for machine details.
+          1. Download **Solstice-Benchmark-Win98-*.zip** under Assets. Extract it to a new writable folder on Windows 98 with ATI3DCIF installed. Allow at least 64 MB free.
+          2. Run **TESTALL.BAT** from that folder. Leave it focused through all **21 short Sun Vault runs**. Brief black screens during mode changes are normal. The batch works on 4 MB and 8 MB cards.
+          3. Zip the entire **LOGS** folder, including the screenshots. Please include your CPU and clock, exact card, VRAM, AGP or PCI, driver version, refresh rate and any visual glitches. Check logs for machine details before sharing.
+
+          If a run fails, keep the partial logs, CURRENT.TXT and LASTRUN.TXT and tell us which test stopped. Escape cancels between driver calls.
+
+          ## What's new in 1.5
+
+          - Individual tests for depth clearing, geometry LOD, sky and glow rendering, draw order, texture sizes, baked lighting, occlusion culling and presentation. **FAST.BAT** and **LEAN.BAT** run the two full-length presets.
+          - CPU, material and state timings, estimated overdraw and forced completion between passes. Runs 15–17 change the timing, so exclude those scores from FPS comparisons.
+          - Matched VQ and RGB565 tests at a 128 texture cap, plus resolution scaling from 640×480 to 512×384 and 320×240.
+          - Four more flights since 1.0. Run **BENCH.EXE** and press **S** to switch scenes or **R** to change view distance.
+
+          The automatic sequence passed on an emulated 4 MB Rage Pro. We want to find out which changes help on real hardware.
           NOTES
           source_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          printf '\n[Testing guide](%s/blob/%s/kit/README.TXT) · [Source for this build](%s/tree/%s)\n' \
+          printf '\n[Testing guide](%s/blob/%s/kit/README.TXT) Â· [Source for this build](%s/tree/%s)\n' \
             "$source_url" "$GITHUB_SHA" "$source_url" "$GITHUB_SHA" >> notes.md
           gh release create "$tag" "$zip" SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --title "Solstice main build $GITHUB_RUN_NUMBER" \
+            --target "$GITHUB_SHA" --title "Solstice Benchmark 1.5 (build $GITHUB_RUN_NUMBER)" \
             --notes-file notes.md

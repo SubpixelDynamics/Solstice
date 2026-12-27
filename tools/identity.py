@@ -23,6 +23,10 @@ else:
     files = {
         'src/probe.cpp': ROOT/'src/probe.cpp',
         'src/lab.h': ROOT/'src/lab.h',
+        'assets/JUNGLE.DAT': ROOT/'assets/JUNGLE.DAT',
+        'assets/DEEP.DAT': ROOT/'assets/DEEP.DAT',
+        'assets/SKY.DAT': ROOT/'assets/SKY.DAT',
+        'assets/CITY.DAT': ROOT/'assets/CITY.DAT',
         'assets/QUALITY.DAT': ROOT/'assets/QUALITY.DAT',
         'src/model.h': ROOT/'src/model.h',
         'build.cmd': ROOT/'build.cmd',
