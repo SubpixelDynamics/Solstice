@@ -74,3 +74,55 @@ for name in ('SKY','DEEP'):
         h = (h ^ b) * 16777619 & 0xffffffff
     assert h == int(re.search(name+r'HASH (\d+)u', flights)[1])
     print('PASS', name, 'flight art offsets and merged checksum')
+
+lit=(root/'assets/PRELIT.DAT').read_bytes()
+meta=(root/'src/prelit.h').read_text()
+offsets=list(map(int,re.search(r'lightOffset\[\]=\{([-0-9,]+)\}',meta)[1].split(',')))
+assert len(offsets)==27
+h=2166136261
+for b in lit:
+    h=(h^b)*16777619 & 0xffffffff
+assert h==int(re.search(r'PRELIT_HASH (\d+)u',meta)[1])
+pos=0
+for i,off in enumerate(offsets):
+    if i not in (2,3,4,5,8,9):
+        assert off==-1
+        continue
+    assert off==pos
+    pos+=2048
+    n=128 if i==9 else 256
+    while n:
+        pos+=max(8,n*n//4)
+        n//=2
+assert len(lit)==pos
+print('PASS prelit tiles, codebooks, mip extents and checksum')
+
+# Route indices and baked art are consumed directly by a 32-bit VC6 build.
+from struct import unpack_from, iter_unpack
+def checked_asset(name, header, symbol):
+    b=(root/'assets'/name).read_bytes()
+    h=2166136261
+    for v in b:
+        h=((h^v)*16777619)&0xffffffff
+    assert h==int(re.search(symbol+r' (\d+)u',(root/'src'/header).read_text())[1])
+    return b
+atlas=checked_asset('VAULT17.DAT','vault17.h','VAULT_HASH')
+assert len(atlas)==5*23912
+slots=list(map(int,re.search(r'vaultOffset\[\]=\{([-0-9,]+)\}',(root/'src/vault17.h').read_text())[1].split(',')))
+assert [(i,x) for i,x in enumerate(slots) if x!=-1]==list(zip((6,15,16,17,18),range(0,len(atlas),23912)))
+route=checked_asset('ROUTE.DAT','route_id.h','ROUTE_HASH')
+points,faces,steps=unpack_from('<3i',route)
+assert 0<points<=16384 and 0<faces<=8192 and 0<steps<=3000000
+ranges=unpack_from('<1422i',route,12)
+assert ranges[0]==0 and ranges[-1]==steps and all(a<=b for a,b in zip(ranges,ranges[1:]))
+assert ranges[710]==ranges[711]
+pos=12+1422*4
+assert max(unpack_from('<21300I',route,pos))<1<<20
+pos+=21300*4+16384*24
+for j in range(faces):
+    a,b,c,d,m=unpack_from('<4Hi',route,pos+32*j)
+    assert max(a,b,c,d)<points and m in (1,2,3,4,7,9,50,51,52,53)
+pos+=8192*32
+assert len(route)==pos+steps*2
+assert all((i&32767)<faces for i, in iter_unpack('<H',route[pos:]))
+print('PASS indexed visibility, effect atlas and Showcase banks')

@@ -30,15 +30,57 @@ lines+=['echo Completed all 21 runs. Please send the new LOGS folders.','goto en
 save('TESTALL.BAT','\n'.join(lines)+'\n')
 save('FAST.BAT','@echo off\nBENCH.EXE --demo --preset 4 --range classic --opt all\nif errorlevel 1 pause\n')
 save('LEAN.BAT','@echo off\nBENCH.EXE --demo --range classic --opt all --geometry low --reflection reduced --detail off --particles 25\nif errorlevel 1 pause\n')
-files=['LEAN.BAT','TESTALL.BAT','FAST.BAT','BENCH.EXE' ,'QUALITY.DAT','CITY.DAT','CITY.BAT','JUNGLE.BAT','JUNGLE.DAT','SKY.BAT','DEEP.BAT','SKY.DAT','DEEP.DAT','README.TXT','FOUR.BAT','EIGHT.BAT','DUAL.BAT','RGB.BAT']
+for name in ('single','hybrid','original'):
+ save(name.upper()+'.BAT','@echo off\nBENCH.EXE --demo --preset 4 --renderer '+name+' --profile\nif errorlevel 1 pause\n')
+def batch16(names,frames):
+ lines=['@echo off','if not exist PRELIT.DAT goto stopped']
+ for mode in names:
+  lines+=['echo Sun Vault '+mode,'BENCH.EXE '+('--demo ' if frames==630 else '')+'--preset 4 --range classic --profile --frames '+str(frames)+' --renderer '+mode+(' --capture' if mode=='hybrid' else ''),'if errorlevel 1 goto stopped']
+ assert max(map(len,lines))<126
+ return '\n'.join(lines+['goto end',':stopped','echo Test stopped. Keep LOGS and CURRENT.TXT.',':end',''])
+save('PAIR.BAT',batch16(['original','single'],630))
+save('TEST16.BAT',batch16(['original','single','hybrid','single --diag material','original --diag material','single --diag sync','single --diag cpu','single --mode 512x384','single --mode 320x240'],72))
+def suite17(name, commands):
+ lines=['@echo off','if not exist BENCH.EXE goto stopped']
+ for i,cmd in enumerate(commands,1):
+  lines+=['echo Flight %d of %d'%(i,len(commands)),cmd,'if errorlevel 1 goto stopped']
+ lines+=['goto end',':stopped','echo Test stopped. Keep LOGS and CURRENT.TXT.',':end','']
+ assert max(map(len,lines))<126
+ save(name+'.BAT','\n'.join(lines))
+modes=['original','hybrid','accelerated','showcase']
+for name,mode in zip(['ACCEL','SHOWCASE'],modes[2:]):
+ suite17(name,['BENCH.EXE --demo --profile --renderer '+mode])
+suite17('FOUR17',['BENCH.EXE --demo --profile --range classic --renderer '+m for m in modes])
+base17='BENCH.EXE --profile --frames 72 --range classic --renderer '
+accel=base17+'accelerated'
+suite17('TEST17',[base17+m+(' --capture' if m in modes[2:] else '') for m in modes]+[accel+' '+x for x in [
+ '--diag prepare','--diag replay','--diag flat','--diag opaque','--diag noz',
+ '--diag nopvs --capture','--diag live --capture','--diag earlysky','--diag material',
+ '--batch 48','--batch 192','--batch 1536','--perspective 0','--perspective 9',
+ '--mode 512x384','--mode 400x300','--mode 320x240']])
+for name,kind in [('TL17','tl'),('MESH17','mesh')]:
+ suite17(name,[accel+' --diag '+kind+' --capture'])
+lines=['@echo off']
+for i,size in enumerate(['640x480','512x384','400x300']):
+ lines += [accel+' --mode '+size+' --target 20','if errorlevel 5 goto end','if errorlevel 4 goto next'+str(i),'if errorlevel 1 goto end','BENCH.EXE --demo --profile --renderer accelerated --range classic --mode '+size,'goto end',':next'+str(i)]
+lines += ['BENCH.EXE --demo --profile --renderer accelerated --range classic --mode 320x240',':end','']
+save('AUTO17.BAT','\n'.join(lines))
+files=['ROUTE.DAT','VAULT17.DAT','ACCEL.BAT','SHOWCASE.BAT','FOUR17.BAT','TEST17.BAT','TL17.BAT','MESH17.BAT','AUTO17.BAT','PRELIT.DAT','SINGLE.BAT','HYBRID.BAT','ORIGINAL.BAT','PAIR.BAT','TEST16.BAT','LEAN.BAT','TESTALL.BAT','FAST.BAT','BENCH.EXE' ,'QUALITY.DAT','CITY.DAT','CITY.BAT','JUNGLE.BAT','JUNGLE.DAT','SKY.BAT','DEEP.BAT','SKY.DAT','DEEP.DAT','README.TXT','FOUR.BAT','EIGHT.BAT','DUAL.BAT','RGB.BAT']
 # Keep DOS command lines under the Windows 98 shell limit.
 batch=(kit/'TESTALL.BAT').read_bytes()
 assert len(batch.splitlines())==71 and batch.count(b'\r\n')==71
 assert len([line for line in batch.splitlines() if line.startswith(b'BENCH.EXE ')])==21
 assert max(map(len,batch.splitlines()))<126
 def sha(f):return sha256((kit/f).read_bytes()).hexdigest()
-for name, source in [('JUNGLE.DAT','assets/JUNGLE.DAT'),('SKY.DAT','assets/SKY.DAT'),('DEEP.DAT','assets/DEEP.DAT'),('CITY.DAT','assets/CITY.DAT'),('BENCH.EXE','build/CIFPROBE.EXE'), ('QUALITY.DAT','assets/QUALITY.DAT')]:
+for name, source in [('ROUTE.DAT','assets/ROUTE.DAT'),('VAULT17.DAT','assets/VAULT17.DAT'),('PRELIT.DAT','assets/PRELIT.DAT'),('JUNGLE.DAT','assets/JUNGLE.DAT'),('SKY.DAT','assets/SKY.DAT'),('DEEP.DAT','assets/DEEP.DAT'),('CITY.DAT','assets/CITY.DAT'),('BENCH.EXE','build/CIFPROBE.EXE'), ('QUALITY.DAT','assets/QUALITY.DAT')]:
  assert (kit/name).read_bytes() == (D/source).read_bytes()
+for name in files:
+ if name.endswith('.BAT'):
+  raw=(kit/name).read_bytes()
+  assert b'\n' not in raw.replace(b'\r\n',b'') and max(map(len,raw.splitlines()))<126,name
+for name,runs in [('FOUR17',4),('TEST17',21),('TL17',1),('MESH17',1)]:
+ data=(kit/(name+'.BAT')).read_bytes()
+ assert data.count(b'BENCH.EXE --')==runs and data.count(b'if errorlevel 1 goto stopped')==runs
 save('HASHES.TXT',''.join(sha(f)+'  '+f+'\n' for f in files))
 files.append('HASHES.TXT')
 out=D/'build/package'

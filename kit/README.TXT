@@ -1,4 +1,4 @@
-SOLSTICE   /   BENCHMARK EDITION   1.5
+SOLSTICE   /   BENCHMARK EDITION   1.7
 Five flights  |  Windows 98  |  ATI3DCIF  |  DirectDraw
 
 This is a standalone, non-playable benchmark. No game files are required.
@@ -6,7 +6,104 @@ Target hardware is a Rage Pro AGP with a working 16-bit DirectDraw mode
 and ATI3DCIF.DLL. The development guest uses ATI3DCIF 4.10.2628.
 Use your installed driver. The archive includes no driver or system DLLs.
 
-PHYSICAL CARD TEST   /   VERSION 1.5
+START HERE   /   SUN VAULT 1.7
+
+Extract the entire ZIP into a fresh writable folder. Stay in Windows 98
+and leave the benchmark focused. Dark screens while loading are normal.
+Allow 128 MB of free disk space for the kit, captures and logs.
+
+Open BENCH.EXE and press F1, F2, F3 or F4 to load a Sun Vault preset.
+R toggles Classic and Extended range. Enter starts. Esc cancels between
+driver calls. F1 restores the original setup controls. The other scenes
+still use the original renderer. Single from 1.6 remains available.
+
+ F1 ORIGINAL.BAT   Original multipass reference
+ F2 HYBRID.BAT     Prelit with nearby detail and reflected piers
+ F3 ACCEL.BAT      Indexed static geometry, cached lighting, visibility,
+                   clipped reflections, sky masks and a VQ effects atlas
+ F4 SHOWCASE.BAT   Accelerated plus warm and cool pillar and floor tiles
+
+FOUR17.BAT runs all four in order, 630 frames each at 640x480x16 Classic.
+Use TEST17.BAT for the diagnostic sequence below. Keep logs separate.
+AUTO17.BAT selects resolution between flights. It tries 72-frame
+Accelerated pilots at 640x480, 512x384 and 400x300. The first to reach
+20 FPS gets the full flight. Otherwise it tries a full 320x240 flight.
+A driver error stops selection. The 20 FPS target is not guaranteed.
+
+PHYSICAL TEST   /   TEST17.BAT   /   21 RUNS OF 72 FRAMES
+
+  1-4    Original, Hybrid, Accelerated, Showcase
+  5      Prepare only. No rendering or presentation.
+  6      Replay projected lists from RAM. Includes copying and drawing.
+  7-8    Solid geometry only, untextured then textured. No sky or effects.
+  9      Disable depth. Expect broken occlusion. Sky moves to the start.
+ 10-11   Disable the rejection list, then generate the scene live.
+ 12      Draw the full sky first. Compare 9 against 12 for depth cost.
+ 13      Time materials and estimate submitted screen area.
+ 14-16   Batches of 48, 192 and 1536 vertices. Run 3 uses 768.
+ 17-18   Perspective correction 0 and 9. Run 3 uses 3.
+ 19-21   512x384, 400x300 and 320x240, compared with 640x480 in run 3.
+
+Runs 5-13 are diagnostic only. Use elapsed milliseconds, not scores.
+Runs 3, 4, 10 and 11 each write eight untimed PPM views. Compare 3 with
+10 and 11 to check visibility and lighting. Different perspective settings
+can change image quality. Rendering times include CPU and driver waits.
+TL17.BAT and MESH17.BAT are optional separate driver tests. Each requests
+an alternate vertex or submission API. Check the pictures even if all
+calls succeed. These paths may be unsupported on your driver.
+
+Zip the new LOGS folders and include CPU, clock speed, card, VRAM, bus,
+driver version and refresh rate. If it stops, copy CURRENT.TXT and
+LASTRUN.TXT before retrying and note the flight number. Inspect logs for
+machine details before sharing. Each BENCH.EXE line can run independently.
+
+BENCH --renderer accelerated --range classic --frames 72 --profile
+BENCH --renderer showcase --batch 768 --capture
+BENCH --renderer accelerated --frames 72 --diag replay
+
+The compiled route supports High geometry for the standard 630 and 72
+frames and eight captures at either range. Other geometry or frame counts
+use live generation. RUN.LOG records ROUTE_MODE. Keep ROUTE.DAT,
+VAULT17.DAT, PRELIT.DAT and QUALITY.DAT beside BENCH.EXE.
+The prelit requirements below also apply to Accelerated and Showcase.
+--batch accepts 48, 192, 768 or 1536 vertices. --target accepts 20 or 30
+and returns exit code 4 if a completed run falls below the target.
+Replay is limited to 72 frames with a 32 MiB system RAM ceiling.
+
+LEGACY SUN VAULT   /   VERSION 1.6
+
+Extract the complete ZIP to a fresh writable folder. Run PAIR.BAT for two
+630-frame Classic flights at 640x480x16. Original runs first. Both flights
+use the same camera positions. Keep the window focused.
+For a shorter physical test run TEST16.BAT instead. It does not depend on
+the 1.5 combined test. Copy CURRENT.TXT before retrying a failed run.
+
+  ORIGINAL.BAT    Original multipass renderer (default), Extended range
+  SINGLE.BAT      Prelit VQ surfaces, Extended range
+  HYBRID.BAT      Nearby detail, sharper dial and flares, reflected piers
+
+Use BENCH --renderer original, --renderer single or --renderer hybrid.
+The new modes require QUALITY.DAT and PRELIT.DAT, Sun Vault, one set,
+VQ, mipmaps, default 512 cap and nine source lights. Omit --opt.
+Textures use individual caps. The 512 setting retains the title.
+Baked lighting approximates nine lightmaps with repeating material tiles.
+Moving orrery reflections use geometry. Surrounding reflections are an
+animated approximation. Use --reflection off to disable both.
+Single pass refers to solid surfaces. Sky, translucency, glows and title
+are still separate. Expect different lighting, texture sharpness and halos.
+
+TEST16.BAT   /   NINE FLIGHTS OF 72 FRAMES EACH   /   CLASSIC
+  1-3   Original, Single, Hybrid at 640x480 (Hybrid saves eight views)
+  4-5   Material timing and projected area, Single then Original
+  6-7   Single with pass fences, then CPU timing
+  8-9   Single at 512x384 and 320x240
+
+Exclude 4-7 from FPS comparisons. Send the nine new LOGS folders, the
+card and CPU details and any visual issues. If a run stops, also include
+CURRENT.TXT from the benchmark directory. To repeat a test, copy its
+BENCH.EXE line from TEST16.BAT. Add --capture to save eight untimed views.
+
+LEGACY PHYSICAL CARD TEST   /   VERSION 1.5 SEQUENCE
 
 Extract the complete ZIP into a fresh writable directory. Run TESTALL.BAT
 from that directory. Stay in Windows 98 and leave the benchmark focused.

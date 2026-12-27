@@ -1,7 +1,7 @@
 // Opt-in measurements. The diagnostic modes deliberately perturb timing.
-enum Diagnostic { NORMAL, SYNC_PASS, MATERIALS, CPU_PARTS };
+enum Diagnostic { NORMAL, SYNC_PASS, MATERIALS, CPU_PARTS, PREP_ONLY, REPLAY, FLAT_ONLY, OPAQUE_ONLY, NO_Z, NO_PVS, LIVE, TL_MODE, MESH_MODE, EARLY_SKY };
 static int diagnostic;
-static const char *diagNames[]={"off","sync","material","cpu",NULL};
+static const char *diagNames[]={"off","sync","material","cpu","prepare","replay","flat","opaque","noz","nopvs","live","tl","mesh","earlysky",NULL};
 static const char *passNames[]={"sky","opaque","detail","lightmap","water","effects","title"};
 struct MaterialRow {double select,draw,area;int selections,calls,triangles;};
 struct StateRow {double elapsed;int calls;};
@@ -85,7 +85,7 @@ static int closeDiag(FILE *f){
     durable(f);int ok=!ferror(f);return fclose(f)==0&&ok;
 }
 static int writeDiag(int trial,int n){
-    if(diagnostic==NORMAL)return 1;
+    if(diagnostic==NORMAL||diagnostic>CPU_PARTS)return 1;
     FILE *f;
     if(diagnostic==CPU_PARTS){
         f=diagFile("CPU",trial,"trial,frame,generation_ms,transform_ms,clip_ms,project_ms,lighting_ms,emit_ms,faces,clock_intervals");

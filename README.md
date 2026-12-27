@@ -8,11 +8,48 @@ Solstice is a standalone ATI3DCIF benchmark for the ATI Rage Pro. Five fixed 630
 
 ![Neon Rain at 640x480, captured in Windows 98 on an emulated 4 MB Rage Pro](docs/neon-rain.png)
 
+## Sun Vault 1.7
+
+Run **FOUR17.BAT** for four matched 630-frame flights at 640x480x16 in Classic range. Use **TEST17.BAT** for a separate set of 21 short tests. The [Win98 guide](kit/README.TXT) lists every test and explains the optional driver experiments.
+
+| Key | Renderer | Changes |
+| --- | --- | --- |
+| F1 | Original | Original geometry and multipass lighting |
+| F2 | Hybrid | 1.6 prelit surfaces, nearby detail, moving orrery and pier reflections |
+| F3 | Accelerated | Indexed static surfaces, shared transforms, precomputed light terms, visibility, late sky, clipped reflections, atlas and larger batches |
+| F4 | Showcase | Accelerated with four additional VQ chains for directionally lit pillars and floors |
+
+The function keys load presets in the interactive setup. **AUTO17.BAT** chooses the highest tested resolution that reaches 20 FPS on a short pilot, with a 320x240 fallback. Resolution stays fixed during each timed flight. **SINGLE.BAT** keeps the lean 1.6 path available.
+
+### Reproducible comparisons
+
+Run `python tools/report17.py LOGS results.csv --suite four` or `--suite test` on the analysis machine. Use a fresh folder per suite. Omit the suite argument to recover completed rows from a partial batch. The report checks residency, options, timings, scores and frame order. It compares the eight captured visibility views and leaves diagnostic FPS blank. The alternate TL and mesh tests run separately because driver support can vary.
+
+### Offline assets
+
+The checked-in assets suffice for a normal release. On a host with VC6 SP6 and the SDKs, run build.cmd first, then tools/compile_route.cmd after changing the camera or static geometry. Rebuild before running tools/test_route.cmd. The route compiler records the actual camera-dependent mesh choices and moving-object markers for both ranges. It rejects offscreen commands and tests whole-cell coverage with a depth guard. The independent host check compares the indexed path to procedural geometry and tests sampled depth with rejection enabled and disabled. The engine still transforms and clips visible geometry, shades vertices and animates the machinery, banners, water and particles at run time. The replay diagnostic alone uses projected lists stored in system RAM.
+
+tools/showcase.py regenerates VAULT17.DAT and src/vault17.h with NumPy, OpenCV and Pillow. The atlas uses inset UVs, dark gutters and black tail levels. Repeating surfaces stay separate. Showcase lighting uses artistically shaded material variants, so it may differ from the original lightmaps.
+
+## Sun Vault renderers in 1.6
+
+Run **PAIR.BAT** to compare two matched 630-frame Classic flights at 640x480x16. **TEST16.BAT** runs nine shorter flights including Hybrid, material coverage, synchronization, CPU and resolution tests. Keep the new log folders together. See [the test guide](kit/README.TXT) for the order. The 1.5 sequence remains available independently.
+
+- **ORIGINAL.BAT** keeps the original multipass renderer. This remains the default.
+- **SINGLE.BAT** uses prelit VQ materials and animated water with simulated architectural reflections. It retains the mirrored orrery, dynamic vertex shading and separate transparent effects.
+- **HYBRID.BAT** adds a close-range detail pass, a 512-pixel orrery dial, filtered 128-pixel flares and reflected pier silhouettes.
+
+These standalone flights use Extended range. The prelit options target the 4 MB VQ profile. Lighting, glow shapes and reflections differ from the original. Compare hardware measurements at matching camera counts, ranges and display modes.
+
+The checked-in PRELIT.DAT and src/prelit.h are generated together by tools/prelight.py using NumPy, Pillow and OpenCV on the host. The guest reads the finished codebooks and mip chains before timing.
+
+On the analysis machine run `python tools/prelit_report.py LOGS results.csv` with the two PAIR directories, the nine TEST16 directories, or both sequences in that order. The report checks renderer settings, readbacks, timing coverage, geometry and diagnostics. It leaves intrusive FPS fields empty. Estimated screen coverage measures submitted triangles before visibility tests.
+
 ## Physical profiling in 1.5
 
 Extract into a clean folder and run **TESTALL.BAT** on Windows 98. Send the resulting LOGS folder with the hardware and driver details. The [test guide](kit/README.TXT) lists the 21 runs, individual switches, capture order and performance counters. **LEAN.BAT** combines the optimizations with reduced geometry, particles and reflections, with detail textures off. **FAST.BAT** runs the combined Sun Vault experiment for a full flight. Existing benchmark presets remain available.
 
-The short sequence compares 72 matching camera positions per flight at Classic range. Runs 1 and 14 measure baseline drift. Runs 1, 12 and 15 capture eight untimed views each. The next diagnostic flights use forced pass completion (15), material and state timing with projected area (16), and detailed CPU timing (17). Exclude all three from FPS comparisons. Runs 18 and 19 compare VQ and RGB565 with identical 128 caps. Compare runs 20 and 21 at 512×384 and 320×240 with the 640×480 baseline. Compare these short scores only with other runs in that sequence. The experimental effects can change image quality.
+The short sequence compares 72 matching camera positions per flight at Classic range. Runs 1 and 14 measure baseline drift. Runs 1, 12 and 15 capture eight untimed views each. The next diagnostic flights use forced pass completion (15), material and state timing with projected area (16), and detailed CPU timing (17). Exclude all three from FPS comparisons. Runs 18 and 19 compare VQ and RGB565 with identical 128 caps. Compare runs 20 and 21 at 512Ã—384 and 320Ã—240 with the 640Ã—480 baseline. Compare these short scores only with other runs in that sequence. The experimental effects can change image quality.
 
 On the analysis machine, run `python tools/profile_report.py LOGS results.csv` with exactly those 21 directories. It checks ordering, options, build identity, residency, timing coverage and scores. Negative delta_ms means less time per frame than the initial baseline. Use the depth column to distinguish requested DirectDraw fills from CPU fallback. No Python installation is needed on the test PC.
 

@@ -9,8 +9,17 @@ static void typeAt(HDC dc,int x,int y,const char *s,COLORREF c,int size=15,int b
  TextOutA(dc,x,y,s,strlen(s));SelectObject(dc,old);DeleteObject(font);
 }
 static int focusRow,report;
+static void selectPath(int key){
+    preset(0);city=0;renderer=key==VK_F1?0:key-VK_F1+1;
+    profiling=1;batchSize=advanced()?768:192;
+    tune=renderer?SUN|TEX|CLEARZ|LOD:0;
+    if(advanced())tune|=LATE;
+    if(renderer)choice[REFLECT]=1;
+}
 static const char *profileName(){
  static const char *names[]={"4 MB   /   Zenith","8 MB   /   Eclipse","4 MB   /   RGB565","Custom"};
+ if(renderer>=3)return renderer==3?"Accelerated":"Showcase";
+ if(renderer)return renderer==1?"Prelit / Single pass":"Prelit / Hybrid";
  return names[choice[PRESET]];
 }
 static void drawPage(HDC dc){
@@ -35,7 +44,7 @@ static void drawPage(HDC dc){
      int hit=k==focusRow;
      box(dc,x,y,292,29,hit?gold:ink);
      typeAt(dc,x+10,y+6,menu[k].label,hit?night:dim,15,hit);
-     const char *v=k==PRESET?profileName():k==FORMAT?(choice[k]?"VQ":"RGB565"):value(k);
+     const char *v=renderer&&k==LIGHTS?"9 baked":renderer&&k==TEXCAP?"Adaptive":k==PRESET?profileName():k==FORMAT?(choice[k]?"VQ":"RGB565"):value(k);
      if(k==PARTICLES){sprintf(line,"%s%%",v);v=line;}
      if(k==BUDGET&&limit){sprintf(line,"%s KiB",v);v=line;}
      typeAt(dc,x+282,y+6,v,hit?night:paper,15,1,1);
@@ -43,8 +52,9 @@ static void drawPage(HDC dc){
    sprintf(line,"%d maps     /     %.1f KiB textures     /     %.2f MiB incl. buffers + books",mapCount,estimate/1024.,required()/1048576.);
    typeAt(dc,24,368,line,limit&&estimate>limit?gold:ice,16,1);
    box(dc,23,398,594,2,ink);box(dc,23,398,required()>8388608?594:(int)(594.*required()/8388608),2,gold);
-   typeAt(dc,24,419,"UP / DOWN    Select      LEFT / RIGHT    Adjust      TAB    Column     S    Scene     R    Range",dim);
-   typeAt(dc,24,447,"ENTER    Start flight",gold,17,1);
+   typeAt(dc,24,419,renderer?"R    Change range       Prelit settings use the command line":"UP / DOWN    Select      LEFT / RIGHT    Adjust      TAB    Column     S    Scene     R    Range",dim);
+   typeAt(dc,24,447,"ENTER    Start",gold,17,1);
+   if(interactive)typeAt(dc,158,449,"F1 Original     F2 Hybrid     F3 Accelerated     F4 Showcase",ice,14,1);
    typeAt(dc,615,449,"ESC    Exit",paper,15,1,1);
  }else{
    sprintf(line,"%s     /     %s     /     %s     /     %d frames",profileName(),value(MODE),choice[FORMAT]?"VQ":"RGB565",measured);
@@ -108,7 +118,11 @@ static int panel(int results){
      int key=(int)m.wParam;
      if(key==VK_ESCAPE)break;
      if(key==VK_RETURN){ok=1;break;}
-     if(!results){
+     if(!results&&interactive&&key>=VK_F1&&key<=VK_F4){
+       selectPath(key);InvalidateRect(w,NULL,FALSE);continue;
+     }
+     if(!results&&interactive&&renderer&&key=='R'){extended=!extended;InvalidateRect(w,NULL,FALSE);}
+     if(!results&&!renderer&&!autoShow){
        if(key=='R')extended=!extended;
        if(key=='S')city=(city+1)%5;
        if(key==VK_UP)focusRow=(focusRow+ROWS-1)%ROWS;

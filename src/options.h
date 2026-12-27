@@ -1,4 +1,13 @@
 #include "bank.h"
+#include "prelit.h"
+#include "vault17.h"
+static const char *renderNames[]={"original","single","hybrid","accelerated","showcase"};
+static int renderer;
+static int batchSize, adaptive;
+static int advanced(){return renderer>=3;}
+static int extraTile(int i){return advanced()&&(i==6||(renderer==4&&i>=15&&i<=18));}
+
+
 #include "cityhash.h"
 #include "flighthash.h"
 #include "junglehash.h"
@@ -39,6 +48,7 @@ static const Choice menu[ROWS]={
  {"Run mode","--run",{"single","repeat","stress"}}
 };
 static int choice[ROWS],dims[27],active[27],mapCount,slot,lightCount,autoShow,interactive;
+static int bakedMap(int i){return renderer&&lightOffset[i]>=0&&(i!=5||choice[REFLECT]);}
 static int bakedSize(){return dims[2]<256?dims[2]:256;}
 static int sunSize(){return dims[6]<128?dims[6]:128;}
 static unsigned estimate,allocated,limit;
@@ -63,14 +73,25 @@ static void plan(){
  limit=1024u*atoi(value(BUDGET));
  for(int i=0;i<27;i++){
     active[i]=(i==12||i==14)?choice[DETAIL]:i==13?lightCount>0:(i>=15&&i<=22)?i<14+lightCount:1;
+    if(renderer){
+        if(i==13||(i>=15&&i<=22)||i==25)active[i]=0;
+        if(renderer==1&&(i==12||i==14))active[i]=0;
+    }
+    if(advanced()&&i==26)active[i]=0;
+    if(extraTile(i))active[i]=1;
     if(!active[i])continue;
     int cap=choice[TEXCAP]==4?(i<5||i==11?256:i==6||i==26?64:128):atoi(value(TEXCAP));
     if(tune&TEX){
         // Keep the title full size. Use larger maps for close masonry.
         int target=i==11?512:(i==1||i==2||i==3||i==4||i==5||i==8||i==0)?256:
                    (i==6||i==26)?64:128;
+        if(renderer&&i==26)target=renderer==2?128:32;
+        if(renderer>=2&&i==23)target=512;
+        if(renderer&&(i==12||i==14))target=64;
         if(cap>target)cap=target;
     }
+    if(bakedMap(i))cap=i==9?128:256;
+    if(extraTile(i))cap=256;
     int size=dims[i]=cap<original[i]?cap:original[i],bytes=0;
     do{bytes+=levelBytes(size,choice[FORMAT]);size/=2;}while(size&&choice[MIPS]);
     estimate+=(bytes+511)&~511;mapCount++;
@@ -88,6 +109,9 @@ static unsigned required(){
 }
 static void configure(Test *c){
  plan();c->id=(820+city*4)+choice[PRESET];strcpy(c->name,caseNames[city]);
+ note("OPTION --target %d",adaptive);
+ note("OPTION --batch %d",batchSize);
+ note("OPTION --renderer %s",renderNames[renderer]);
  note("OPTION --mask %d",tune);
  note("OPTION --profile %d",profiling);
  note("OPTION --range %s",extended?"extended":"classic");

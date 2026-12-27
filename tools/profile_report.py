@@ -20,16 +20,18 @@ def table(path):
     with path.open(newline='') as f:
         return list(csv.DictReader(f))
 
-def read(folder, label, mask):
+def read(folder, label, mask, renderer="original", frames_expected=72):
     log = (folder/'RUN.LOG').read_text(errors='replace')
     opts = dict(re.findall(r'OPTION --(\w+) (\S+)', log))
-    require('version=solbench-1.5 ' in log and
+    require(re.search(r'version=solbench-1\.[567] ',log) and opts.get('renderer','original')==renderer and
             'failed=0 skipped=0 aborted=0 fatal=0' in log, 'incomplete run')
     expected = dict(mask=str(mask), scene='vault', range='classic', preset='4',
                     mode='640x480', profile='1')
     expected.update(diag=label if label in INTRUSIVE else 'off',format='vq',
                     size='512',mips='on',bias='8',perspective='3',geometry='high',
                     detail='on',reflection='full',particles='100',lights='9',fog='on',sets='1')
+    if renderer!='original':
+        expected.update(detail='on' if renderer=='hybrid' else 'off',reflection='reduced')
     if label in ('512x384','320x240'):
         expected.update(preset='custom',mode=label)
     elif label in ('vq128','rgb128'):
@@ -44,6 +46,8 @@ def read(folder, label, mask):
     require(len(maps)==count and sum(int(b) for _,b in maps)==size and
             f'READBACK matched={count}' in log, 'residency check failed')
     sources=25 if label=='lean' else 27
+    if renderer!='original':
+        sources=15 if renderer=='single' else 17
     books=0 if label=='rgb128' else sources
     require(all(m in ('4','20') for m,_ in maps) and sum(m=='20' for m,_ in maps)==books and
             count==sources+bool(mask&2)+bool(mask&64), 'unexpected texture formats')
@@ -54,7 +58,7 @@ def read(folder, label, mask):
     profile = table(folder/'PROFILE.CSV')
     with (folder/'FRAMES.CSV').open() as f:
         frames = [r for r in csv.reader(f) if r]
-    require(len(profile)==len(frames)==n==72, 'incomplete sequence')
+    require(len(profile)==len(frames)==n==frames_expected, 'incomplete sequence')
     for i,(row,frame) in enumerate(zip(profile,frames)):
         require(row['trial']==frame[1]=='1' and int(row['frame'])==int(frame[2])==i,
                 'misaligned frames')

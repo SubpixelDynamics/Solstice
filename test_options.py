@@ -19,6 +19,8 @@ for row in run('--help').splitlines()[1:-1]:
  flag,*options=row.split()
  for v in options:
   args=flag+' '+v
+  if flag=='--diag' and v in ('nopvs','live','earlysky'):
+   args+=' --renderer accelerated'
   budget=flag=='--budget' and v!='auto' and int(v)<1925
   w,h,n,b,tot,passes=plan(args,int(budget))
   if flag=='--lights':assert n==18+int(v)
@@ -26,13 +28,24 @@ for row in run('--help').splitlines()[1:-1]:
   if flag=='--mode':assert f'{w}x{h}'==v
   if flag=='--run':assert passes=={'single':1,'repeat':3,'stress':10}[v]
   derived={'bake':1,'sun':1,'all':2}.get(v,0) if flag=='--opt' else 0
+  if (flag=='--renderer' and v!='original') or ' --renderer accelerated' in args:derived=1
   assert tot==w*h*6+b+(0 if v=='rgb565' or v=='rgb' else 2048*(n-derived))
   if flag=='--opt':assert tot<=4194304
   count+=1
 assert plan('--profile --opt all')==plan('--opt sky --opt sun --opt front --opt glow --opt textures --opt clear --opt bake --opt lod --opt cull')
 assert plan('--opt all --opt base')==plan('--preset 4')
 assert plan('--size 128 --format rgb565')[4]<=4194304
-for arg in ['--diag bad','--diag','--opt typo','--opt sun --sets 2','--opt bake --lights 0','--opt sky --scene city','--range wrong','--scene other','--size 42','--frames 0','--preset custom','--repeats 21','--preset 1','--sets 3','--bias 16','--mode 1920x1080','--lights 6','--perspective 10','--particles 500','--budget -1','--width 1']:
+assert plan('--renderer original')==plan('--preset 4')
+single=plan('--renderer single')
+hybrid=plan('--renderer hybrid')
+assert single[2]==16 and hybrid[2]==18 and single[3]<hybrid[3]<450000
+assert plan('--renderer hybrid --detail off')[2]==single[2]
+for arg in ['--renderer','--renderer fake','--renderer single --scene deep','--renderer single --preset 8','--renderer single --format rgb565','--renderer single --size 128','--renderer hybrid --mips off','--renderer hybrid --lights 3','--renderer single --opt bake','--diag bad','--diag','--opt typo','--opt sun --sets 2','--opt bake --lights 0','--opt sky --scene city','--range wrong','--scene other','--size 42','--frames 0','--preset custom','--repeats 21','--preset 1','--sets 3','--bias 16','--mode 1920x1080','--lights 6','--perspective 10','--particles 500','--budget -1','--width 1']:
  run('--plan '+arg,2)
-print('PASS',count,'settings, 21 rejection cases')
+for name in ['accelerated','showcase']:
+ assert plan('--renderer '+name)[4]<4194304
+assert plan('--diag replay --frames 72 --renderer accelerated')==plan('--renderer accelerated')
+for invalid in ['--batch 49','--target 50','--diag prepare --capture','--diag replay','--diag nopvs','--renderer accelerated --diag replay --frames 73','--diag live --renderer hybrid']:
+ run('--plan '+invalid,2)
+print('PASS',count,'settings, 37 rejection cases')
 

@@ -39,5 +39,24 @@ int main(){
         if((tune&BAKE)&&!baked)return 7;
         if(mode>=2&&faces>=total)return 8;
     }
+    for(renderer=1;renderer<=2;renderer++){
+        for(extended=0;extended<=1;extended++){
+            preset(0);choice[DETAIL]=renderer==2;choice[REFLECT]=1;
+            tune=SUN|TEX|CLEARZ|LOD;plan();
+            for(int k=0;k<630;k++){
+                if(!Vault::prepare(cases,k/629.f))return 9;
+                for(int m=0;m<28;m++){
+                    int n=Vault::count[m];
+                    if(n%3||n>12288||(n&&(m==13||(m>=15&&m<=23))))return 10;
+                    if(n&&!active[m==27?23:m])return 11;
+                    for(int j=0;j<n;j++){
+                        C3D_VTCF &v=Vault::list[m][j];
+                        if(!(v.x>=0&&v.x<=640&&v.y>=0&&v.y<=480&&v.w>0))return 12;
+                    }
+                }
+            }
+            printf("PASS renderer %d range %d 630 frames\n",renderer,extended);
+        }
+    }
     return 0;
 }
