@@ -1,0 +1,17 @@
+"""Build, stage and test the exact kit that will go into the release."""
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parent
+os.chdir(root)
+for var, rel in [('CIFVSDIR', 'VC6-SP6'), ('CIFSDK', 'ATI-SDK/include'),
+                 ('CIFDX', 'DirectX-SDK/include/directx/5.0')]:
+    os.environ.setdefault(var, str(root.parent / rel))
+subprocess.run(['cmd.exe', '/d', '/c', 'build.cmd'], check=True)
+shutil.copyfile('build/CIFPROBE.EXE', 'kit/BENCH.EXE')
+shutil.copyfile('assets/QUALITY.DAT', 'kit/QUALITY.DAT')
+for script in ('test_options.py', 'package.py'):
+    subprocess.run([sys.executable, script], check=True)

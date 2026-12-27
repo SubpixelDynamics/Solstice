@@ -1,0 +1,136 @@
+name: Solstice CI
+
+on:
+  push:
+    branches: [main]
+    paths: &inputs
+      - 'src/**'
+      - 'tools/**'
+      - 'assets/**'
+      - 'kit/**'
+      - '*.py'
+      - '*.cmd'
+      - '.gitattributes'
+      - '.github/workflows/ci.yml'
+  pull_request:
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: benchmark
+          persist-credentials: false
+      - name: Verify texture bank and Python scripts
+        working-directory: benchmark
+        run: |
+          python3 -m compileall -q tools *.py
+          python3 tools/test_bank.py
+
+  benchmark:
+    needs: host
+    if: >-
+      github.repository == 'SubpixelDynamics/Solstice' &&
+      github.ref == 'refs/heads/main' &&
+      !github.event.repository.fork &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && !github.event.deleted && vars.ENABLE_VC6_BUILDS == 'true'))
+    environment: build-dependencies
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: benchmark
+          persist-credentials: false
+      - name: Check out VC6-SP6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: SubpixelDynamics/VC6-SP6
+          ref: d5d2ba92c4b57f5b5737af066cc3887eaa8d9501
+          path: vc6
+          ssh-key: ${{ secrets.VC6_DEPLOY_KEY }}
+          persist-credentials: false
+      - name: Check out ATI-SDK
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: SubpixelDynamics/ATI-SDK
+          ref: 90c14ee5692d68d6b464e11c42a11ddc323bb75b
+          path: ati
+          ssh-key: ${{ secrets.ATI_SDK_DEPLOY_KEY }}
+          persist-credentials: false
+      - name: Check out DirectX-SDK
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: SubpixelDynamics/DirectX-SDK
+          ref: c0767f6d2b0d53aa12b5d3f53280cb5a8eae65e1
+          path: dx
+          ssh-key: ${{ secrets.DIRECTX_SDK_DEPLOY_KEY }}
+          persist-credentials: false
+      - name: Compile with VC6 SP6, test settings and verify the Win98 kit
+        working-directory: benchmark
+        env:
+          CIFVSDIR: ${{ github.workspace }}\vc6
+          CIFSDK: ${{ github.workspace }}\ati\include
+          CIFDX: ${{ github.workspace }}\dx\include\directx\5.0
+        run: python release.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Solstice-Benchmark-Win98
+          if-no-files-found: error
+          overwrite: true
+          path: |
+            benchmark/build/package/Solstice-Benchmark-Win98-*.zip
+            benchmark/build/package/SHA256SUMS.txt
+
+  release:
+    needs: benchmark
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'SubpixelDynamics/Solstice' && !github.event.repository.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Publish the checked ZIP for this commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="main-${GITHUB_RUN_NUMBER}-${GITHUB_SHA:0:8}"
+          zip="Solstice-Benchmark-Win98-$tag.zip"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists."
+            exit 0
+          fi
+          gh run download "$GITHUB_RUN_ID" --name Solstice-Benchmark-Win98 --dir package
+          cd package
+          digest=$(sha256sum --binary "$zip")
+          printf '%s  %s\n' "${digest%% *}" "$zip" | cmp - SHA256SUMS.txt
+          cat > notes.md <<'NOTES'
+          Download the Solstice-Benchmark-Win98 ZIP below and extract it to a writable folder.
+          Start with FOUR.BAT on either card. Try RGB.BAT and DUAL.BAT next.
+          EIGHT.BAT requires 8 MB. Run BENCH.EXE for custom settings.
+
+          Please report your card, CPU, clock, driver and any visual problems.
+          Include LOGS, CURRENT.TXT and LASTRUN.TXT after checking them for machine details.
+          NOTES
+          source_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          printf '\n[Testing guide](%s/blob/%s/kit/README.TXT) · [Source for this build](%s/tree/%s)\n' \
+            "$source_url" "$GITHUB_SHA" "$source_url" "$GITHUB_SHA" >> notes.md
+          gh release create "$tag" "$zip" SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "Solstice main build $GITHUB_RUN_NUMBER" \
+            --notes-file notes.md
