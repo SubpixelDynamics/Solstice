@@ -1,4 +1,4 @@
-SOLSTICE   /   BENCHMARK EDITION   1.7
+SOLSTICE   /   BENCHMARK EDITION   1.8
 Five flights  |  Windows 98  |  ATI3DCIF  |  DirectDraw
 
 This is a standalone, non-playable benchmark. No game files are required.
@@ -6,11 +6,30 @@ Target hardware is a Rage Pro AGP with a working 16-bit DirectDraw mode
 and ATI3DCIF.DLL. The development guest uses ATI3DCIF 4.10.2628.
 Use your installed driver. The archive includes no driver or system DLLs.
 
-START HERE   /   SUN VAULT 1.7
+START HERE   /   SUN VAULT 1.8
 
 Extract the entire ZIP into a fresh writable folder. Stay in Windows 98
 and leave the benchmark focused. Dark screens while loading are normal.
 Allow 128 MB of free disk space for the kit, captures and logs.
+
+For a quick hardware test, run TEST18.BAT in a fresh folder. Leave it
+focused for eight 72-frame flights at 640x480x16, Classic range, 4 MB.
+Send the LOGS folder, including captures, and your hardware and driver
+details. On failure keep CURRENT.TXT and LASTRUN.TXT too.
+
+ 1-5   Original, Single, Hybrid, Accelerated (async), Showcase
+ 6     Accelerated with locked Z clears. Compare with flight 4.
+ 7     Accelerated CPU breakdown. Exclude this run from FPS rankings.
+ 8     Accelerated with 400% particles. Compare with flight 4.
+
+Flights 4 and 6 save eight matching views each after timing. Report any
+flashing or stale geometry. For an individual check use
+ BENCH.EXE --renderer accelerated --profile --frames 72 --zclear lock
+Replace lock with async for the default. Both use DirectDraw depth fill
+when available. Async checks the first fill and skips later Z locks only
+when the pitch matches. Lock checks every fill. Original needs --opt clear
+to request DirectDraw. RUN.LOG ZCLEAR counts actual CPU, locked and async
+clears per trial. CPU fallback makes this comparison inconclusive.
 
 Open BENCH.EXE and press F1, F2, F3 or F4 to load a Sun Vault preset.
 R toggles Classic and Extended range. Enter starts. Esc cancels between
@@ -30,7 +49,7 @@ Accelerated pilots at 640x480, 512x384 and 400x300. The first to reach
 20 FPS gets the full flight. Otherwise it tries a full 320x240 flight.
 A driver error stops selection. The 20 FPS target is not guaranteed.
 
-PHYSICAL TEST   /   TEST17.BAT   /   21 RUNS OF 72 FRAMES
+EXTENDED DIAGNOSTICS   /   TEST17.BAT   /   21 RUNS OF 72 FRAMES
 
   1-4    Original, Hybrid, Accelerated, Showcase
   5      Prepare only. No rendering or presentation.
@@ -190,7 +209,11 @@ edge rounding and transparent texels. It does not count actual pixel writes.
 
 CPU.CSV splits scene preparation into generation (including camera and
 scene traversal), camera transforms, clipping, projection, lighting/fog
-and emission (material setup, list assembly and culling). CPU_CLOCK in
+and emission (material setup, list assembly and culling). On indexed
+routes cache_ms covers shared vertex lookup and filling missing entries,
+including their transforms, clip codes, lighting and projection. Those
+costs are excluded from the separate stage columns. For a cached quad,
+project_ms includes copying projected values and applying UVs. CPU_CLOCK in
 RUN.LOG identifies the timing source. With RDTSC, cycle counts give the
 relative phase weights. Each frame is scaled to the measured elapsed
 preparation time. A machine without RDTSC falls back to frequent timer

@@ -5,7 +5,8 @@ static const char *diagNames[]={"off","sync","material","cpu","prepare","replay"
 static const char *passNames[]={"sky","opaque","detail","lightmap","water","effects","title"};
 struct MaterialRow {double select,draw,area;int selections,calls,triangles;};
 struct StateRow {double elapsed;int calls;};
-struct CpuRow {double ms[6];int faces,marks;};
+enum { CPU_CACHE=6, CPU_STAGES=7 };
+struct CpuRow {double ms[CPU_STAGES];int faces,marks;};
 struct WaitRow {double end,lock,restart;};
 static MaterialRow materialRows[7][30][30],*currentMaterial;
 static StateRow stateRows[37];
@@ -51,14 +52,14 @@ static void finishCPU(double before){
     if(useTSC){
         double elapsed=nowMS()-before,ticks=0;
         int k;
-        for(k=0;k<6;k++)ticks+=cpu->ms[k];
-        if(ticks>0)for(k=0;k<6;k++)cpu->ms[k]*=elapsed/ticks;
+        for(k=0;k<CPU_STAGES;k++)ticks+=cpu->ms[k];
+        if(ticks>0)for(k=0;k<CPU_STAGES;k++)cpu->ms[k]*=elapsed/ticks;
     }
     cpu=NULL;
 }
 // Covers all early rejects, including near-plane and frustum exits.
 struct FaceClock {
-    FaceClock(){if(cpu){cpuPart(1);cpu->faces++;}}
+    FaceClock(int cached){if(cpu){cpuPart(cached?CPU_CACHE:1);cpu->faces++;}}
     ~FaceClock(){if(cpu)cpuPart(0);}
 };
 static void trackMaterial(int pass,int source,int texture){
@@ -88,12 +89,12 @@ static int writeDiag(int trial,int n){
     if(diagnostic==NORMAL||diagnostic>CPU_PARTS)return 1;
     FILE *f;
     if(diagnostic==CPU_PARTS){
-        f=diagFile("CPU",trial,"trial,frame,generation_ms,transform_ms,clip_ms,project_ms,lighting_ms,emit_ms,faces,clock_intervals");
+        f=diagFile("CPU",trial,"trial,frame,generation_ms,transform_ms,clip_ms,project_ms,lighting_ms,emit_ms,faces,clock_intervals,cache_ms");
         if(!f)return 0;
         for(int i=0;i<n;i++){
             const CpuRow &r=cpuRows[i];fprintf(f,"%d,%d",trial,i);
             for(int j=0;j<6;j++)fprintf(f,",%.6f",r.ms[j]);
-            fprintf(f,",%d,%d\n",r.faces,r.marks);
+            fprintf(f,",%d,%d,%.6f\n",r.faces,r.marks,r.ms[CPU_CACHE]);
         }
     }else if(diagnostic==SYNC_PASS){
         f=diagFile("FENCES",trial,"trial,frame,pass,submit_ms,end_ms,lock_ms,restart_ms");

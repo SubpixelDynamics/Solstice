@@ -1,4 +1,4 @@
-"""Validate 1.7 Sun Vault logs. Accept a partial hardware batch as well as complete suites."""
+"""Validate 1.7 and 1.8 Sun Vault logs. Accept a partial hardware batch as well as complete suites."""
 from pathlib import Path
 import argparse
 import csv
@@ -10,13 +10,15 @@ from profile_report import table, total, require
 
 MAPS={'original':27,'hybrid':18,'accelerated':17,'showcase':21}
 NORMAL=list(MAPS)
+MAPS['single']=16
+TEST18=['original','single','hybrid','accelerated','showcase','lock','cpu','particles400']
 TESTS=NORMAL+['prepare','replay','flat','opaque','noz','nopvs','live','earlysky','material',
               'batch48','batch192','batch1536','perspective0','perspective9',
               '512x384','400x300','320x240']
 
 def analyze(p):
     log=(p/'RUN.LOG').read_text(errors='replace')
-    require('version=solbench-1.7 ' in log and 'phase=run_done' in log and
+    require(re.search(r'version=solbench-1\.[78] ',log) and 'phase=run_done' in log and
             'failed=0 skipped=0 aborted=0 fatal=0' in log,'incomplete flight')
     opts=dict(re.findall(r'OPTION --(\w+) (\S+)',log))
     renderer,diag,mode=opts['renderer'],opts['diag'],opts['mode']
@@ -61,7 +63,21 @@ def analyze(p):
         if opts['batch']!='768':label='batch'+opts['batch']
         if opts['perspective']!='3':label='perspective'+opts['perspective']
         if mode!='640x480':label=mode
-    row=dict(folder=p.name,test=label,renderer=renderer,diagnostic=diag,mode=mode,frames=n,
+        if opts.get('zclear')=='lock':label='lock'
+        if opts['particles']=='400':label='particles400'
+    clears=['','','']
+    if 'version=solbench-1.8 ' in log:
+        clears=list(map(int,re.search(r'ZCLEAR trial=1 cpu=(\d+) lock=(\d+) async=(\d+)',log).groups()))
+        require(sum(clears)==(0 if diag=='prepare' else n),'incorrect clear count')
+        if opts['zclear']=='lock':require(not clears[2],'async clear in lock mode')
+        if diag=='cpu':
+            stages=table(p/'CPU.CSV')
+            require(len(stages)==n,'CPU log length')
+            for i,(part,frame) in enumerate(zip(stages,profile)):
+                require(int(part['frame'])==i and float(part['cache_ms'])>=0 and
+                        abs(sum(float(v) for k,v in part.items() if k.endswith('_ms'))-
+                            float(frame['prepare_ms']))<.2,'CPU timing breakdown')
+    row=dict(zclear=opts.get('zclear',''),cpu_clears=clears[0],locked_clears=clears[1],async_clears=clears[2],folder=p.name,test=label,renderer=renderer,diagnostic=diag,mode=mode,frames=n,
              fps=round(fps,3) if diag=='off' else '',low=round(low,3) if diag=='off' else '',
              wall_ms_per_frame=round(wall/n,4),texture_bytes=size,maps=count,
              triangles=round(statistics.mean(triangles),2),coverage=coverage,
@@ -100,6 +116,12 @@ def report(logs,output,sequence=None):
         require([r['test'] for r in rows]==sequence,'wrong flight order')
         require(all(r['view_range']=='classic' and r['frames']==(630 if sequence==NORMAL else 72)
                     for r in rows),'range or length mismatch')
+    if sequence==TEST18:
+        require(tri['accelerated']==tri['lock']==tri['cpu'],'geometry changed with timing or depth settings')
+        require(sum(tri['particles400'])>sum(tri['accelerated']),'particle count did not increase geometry')
+        print('Async vs lock changed pixels by view',compare(folders[3],folders[5]))
+        if not rows[3]['async_clears'] or not rows[5]['locked_clears']:
+            print('Inconclusive Z-clear comparison. Check CPU fallback and surface pitch.')
     if sequence==TESTS:
         for label in ['replay','material','batch48','batch192','batch1536','perspective0','perspective9']:
             require(tri[label]==tri['accelerated'],f'{label} geometry changed')
@@ -114,10 +136,10 @@ if __name__=='__main__':
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('logs',type=Path)
     ap.add_argument('output',type=Path)
-    ap.add_argument('--suite',choices=['four','test'])
+    ap.add_argument('--suite',choices=['four','test','test18'])
     args=ap.parse_args()
     try:
-        report(args.logs,args.output,{'four':NORMAL,'test':TESTS}.get(args.suite))
+        report(args.logs,args.output,{'four':NORMAL,'test':TESTS,'test18':TEST18}.get(args.suite))
     except ValueError as exc:
         sys.exit(str(exc))
 

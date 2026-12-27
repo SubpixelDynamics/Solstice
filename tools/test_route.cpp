@@ -71,10 +71,11 @@ static int checkRoute(){
         printf("renderer=%d extended=%d triangles=%d hidden=%d depth mismatches=%d\n",renderer,extended,total,saved,different);
     }
     if(different)return 9;
+    if(!QueryPerformanceFrequency(&frequency))return 20;
     useTSC=testCycles();
     for(renderer=3;renderer<=4;renderer++)for(extended=0;extended<=1;extended++){
         preset(0);choice[REFLECT]=1;tune=LATE|SUN|TEX|CLEARZ|LOD;plan();
-        int totalFast=0,totalFallback=0;
+        int totalFast=0,totalFallback=0;double cacheTime=0;
         for(int k=0;k<72;k++){
             float time=k/71.f;
             frameIndex=630+k;
@@ -95,9 +96,9 @@ static int checkRoute(){
             for(m=0;m<28;m++){
                 if(count[m]!=counts[m]||memcmp(list[m],baseline[m],sizeof(C3D_VTCF)*count[m]))return 14;
             }
-            totalFast+=fastFaces;totalFallback+=fallbackFaces;
+            cacheTime+=row.ms[CPU_CACHE];totalFast+=fastFaces;totalFallback+=fallbackFaces;
         }
-        if(!totalFast||!totalFallback)return 15;
+        if(!totalFast||!totalFallback||!(cacheTime>0))return 15;
         printf("cpu parity renderer=%d extended=%d fast=%d fallback=%d\n",renderer,extended,totalFast,totalFallback);
     }
     diagnostic=NORMAL;cpu=NULL;city=0;

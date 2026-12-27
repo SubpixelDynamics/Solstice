@@ -8,7 +8,13 @@ Solstice is a standalone ATI3DCIF benchmark for the ATI Rage Pro. Five fixed 630
 
 ![Neon Rain at 640x480, captured in Windows 98 on an emulated 4 MB Rage Pro](docs/neon-rain.png)
 
-## Sun Vault 1.7
+## Sun Vault 1.8
+
+Start with **TEST18.BAT** on a 4 MB Rage Pro. It runs eight short flights covering all five renderers, locked and asynchronous depth clears, CPU profiling and 400% particles. Keep the window focused and send the new LOGS folder with your system details. Flights 4 and 6 capture matching views for the depth-clear comparison.
+
+Version 1.8 caches projected vertices and CIF state, reduces repeated trigonometry and submits lightmaps directly. Thanks to [sneed-and-feed for PR #2](https://github.com/SubpixelDynamics/Solstice/pull/2). The Win98 guide explains the new cache_ms field and how to use --zclear lock if you see depth artifacts.
+
+Validate the eight log folders on the host with `python tools/report17.py LOGS results.csv --suite test18`.
 
 Run **FOUR17.BAT** for four matched 630-frame flights at 640x480x16 in Classic range. Use **TEST17.BAT** for a separate set of 21 short tests. The [Win98 guide](kit/README.TXT) lists every test and explains the optional driver experiments.
 

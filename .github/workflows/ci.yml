@@ -121,24 +121,22 @@ jobs:
           digest=$(sha256sum --binary "$zip")
           printf '%s  %s\n' "${digest%% *}" "$zip" | cmp - SHA256SUMS.txt
           cat > notes.md <<'NOTES'
-          ## Testing on a real Rage Pro
+          ## Test on a real Rage Pro
 
-          1. Download **Solstice-Benchmark-Win98-*.zip** under Assets. Extract it to a new writable folder on Windows 98 with ATI3DCIF installed. Allow at least 128 MB free.
-          2. Run **TEST17.BAT** and leave it focused through all 21 short flights. Brief black screens during mode changes are normal. If you have time, run **FOUR17.BAT** separately for the full four-renderer comparison. Keep the log sets separate.
-          3. Zip the **LOGS** folder, including the screenshots. If the upload gets cut short, send the text and CSV files first. Please include your CPU and clock, exact card, VRAM, AGP or PCI, driver version, refresh rate and any visual glitches. Check logs for machine details before sharing.
+          1. Extract **Solstice-Benchmark-Win98-*.zip** into a new writable Win98 folder with at least 128 MB free. Use your installed ATI3DCIF driver.
+          2. Run **TEST18.BAT**. Keep it focused for eight short 640x480 flights. Brief black screens during mode changes are normal.
+          3. Zip **LOGS** with the captures. Include CPU, clock, card, bus, VRAM, driver and refresh rate. Check logs for machine details before sharing. On failure include CURRENT.TXT, LASTRUN.TXT and the flight number.
 
-          If a run fails, keep the partial logs, CURRENT.TXT and LASTRUN.TXT and tell us which test stopped. Escape cancels between driver calls.
+          ## Changes in 1.8
 
-          ## What's new in 1.7
-
-          - **F1** Original, **F2** Hybrid, **F3** Accelerated, **F4** Showcase in setup. The last two use indexed geometry, precomputed visibility, tighter reflections and sky coverage, a VQ atlas and larger batches. Showcase adds warm and cool prelit surfaces.
-          - Run **AUTO17.BAT** to choose a resolution using a 20 FPS pilot. **TL17.BAT** and **MESH17.BAT** are optional driver diagnostics.
-          - TEST17 compares CPU preparation, projected replay, opaque texturing, depth, visibility, batching, perspective and resolution. Exclude runs 5 through 13 from FPS rankings.
-          - The 1.6 and 1.5 tests are still available as TEST16.BAT and TESTALL.BAT.
+          - Shared projections, cached CIF state, fewer trigonometric calls and direct lightmap submission. Thanks to @sneed-and-feed for #2.
+          - Compare Accelerated flights 4 and 6 for async versus locked depth clears. Report visual differences. RUN.LOG records which clear paths ran.
+          - Flight 7 adds cache_ms to CPU.CSV. Exclude this diagnostic from FPS rankings. Flight 8 tests 400% particles.
+          - FOUR17.BAT and TEST17.BAT remain available for longer comparisons. Use EIGHT.BAT only on 8 MB hardware.
           NOTES
           source_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           printf '\n[Testing guide](%s/blob/%s/kit/README.TXT) · [Source for this build](%s/tree/%s)\n' \
             "$source_url" "$GITHUB_SHA" "$source_url" "$GITHUB_SHA" >> notes.md
           gh release create "$tag" "$zip" SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --title "Solstice Benchmark 1.7 (build $GITHUB_RUN_NUMBER)" \
+            --target "$GITHUB_SHA" --title "Solstice Benchmark 1.8 (build $GITHUB_RUN_NUMBER)" \
             --notes-file notes.md

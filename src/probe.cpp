@@ -15,7 +15,7 @@
 #include <float.h>
 #include "model.h"
 
-#define VERSION "solbench-1.7"
+#define VERSION "solbench-1.8"
 #include "../build/identity.h"
 #ifdef PROBE_MOCK
 #define ATI_DLL "probemock.dll"
@@ -240,6 +240,7 @@ static int bindTarget(void)
     return state(C3D_ERS_SURF_DRAW_PTR,&dev.drawPtr)&&val(C3D_ERS_SURF_DRAW_PITCH,dev.pitch)&&val(C3D_ERS_SURF_DRAW_PF,dev.displayFormat)&&state(C3D_ERS_SURF_VPORT,&r);
 }
 static int useFill,syncZClear;
+static int cpuClears,lockedClears,asyncClears;
 static int depthClear(int method)
 {
     DDSURFACEDESC d;DDBLTFX fx;HRESULT hr;unsigned bytes;
@@ -253,9 +254,12 @@ static int depthClear(int method)
         memset(&fx,0,sizeof(fx));fx.dwSize=sizeof(fx);fx.dwFillDepth=65535;
         hr=dev.z->lpVtbl->Blt(dev.z,NULL,NULL,NULL,DDBLT_DEPTHFILL|DDBLT_WAIT,&fx);
         if(hr!=DD_OK)return error("depth DDraw fill (no fallback)",hr);
-        if(!syncZClear&&dev.zVerified&&dev.zPitch==dev.pitch)
+        if(!syncZClear&&dev.zVerified&&dev.zPitch==dev.pitch){
+            asyncClears++;
             return state(C3D_ERS_SURF_Z_PTR,&dev.zPtr)&&val(C3D_ERS_SURF_Z_PITCH,dev.pitch);
-    }
+        }
+        lockedClears++;
+    }else cpuClears++;
     if(!lockSurface(dev.z,&d))return 0;
     bytes=((height-1)*dev.pitch+width)*2;
     if((unsigned)d.lPitch<dev.pitch*2 || (unsigned)d.lPitch*(unsigned)height<bytes || ((DWORD)d.lpSurface&7)){
@@ -716,7 +720,7 @@ static void project(C3D_VTCF &v,V p,float w,const Point &q){
 static float emission=1;
 static int fastFaces,fallbackFaces;
 static int emitCachedFace(const Surface &f){
-    if(cpu)cpuPart(1);
+    if(cpu)cpuPart(CPU_CACHE);
     const Cached *cv0=cachedIndex(f.index[0]),*cv1=cachedIndex(f.index[1]);
     const Cached *cv2=cachedIndex(f.index[2]),*cv3=cachedIndex(f.index[3]);
     if(cpu)cpuPart(2);
@@ -790,7 +794,7 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
 #ifdef ROUTE_COMPILER
     if(compiling){recordFace(m,a,b,c,d,col,us,vs,du,dv);return;}
 #endif
-    FaceClock timer;
+    FaceClock timer(batchFace!=NULL);
     if(renderer&&mirror&&(outsideWater(a)&outsideWater(b)&outsideWater(c)&outsideWater(d))){culled++;return;}
     if(renderer==4&&!mirror){
         if(m==2)m=a.x<0?15:16;
@@ -1713,6 +1717,7 @@ static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *statu
         memset(materialRows,0,sizeof(materialRows));memset(stateRows,0,sizeof(stateRows));
     }
     cacheStates=c->scene==2;
+    cpuClears=lockedClears=asyncClears=0;
     start=nowMS();
     for(frame=0;frame<frames && pump();++frame){
         double frameStart=nowMS();slot=27*(frame%(1+choice[COPIES]));
@@ -1791,6 +1796,7 @@ static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *statu
         if(GetTickCount()-lastTick>1000){note("HEARTBEAT id=%d trial=%d frame=%d",c->id,trial,frame);durable(logFile);lastTick=GetTickCount();}
     }
     t.wall=nowMS()-start;free(upload);
+    if(trial>0&&c->scene==2)note("ZCLEAR trial=%d cpu=%d lock=%d async=%d",trial,cpuClears,lockedClears,asyncClears);
     if(profiling&&trial>0){
         if(!writeDiag(trial,t.frames))return error("diagnostic write",errno);
         if(!writeStages(trial,t.frames))return error("profile write",errno);
