@@ -57,14 +57,16 @@ static void routeGate(float z,int index){
     float phase=clockT*330-z;
     if(extended)emission=reach(-phase,76,139);
     unsigned color=phase>-13?0x5affbf:0xff6326;
+    float ca=1.0f,sa=0.0f;
     for(int j=0;j<n;j++){
-        float a=j*2*pi/n,b=(j+1)*2*pi/n;
-        V x(C(a),S(a),0),y(C(b),S(b),0);
+        float b=(j+1)*2*pi/n,cb=C(b),sb=S(b);
+        V x(ca,sa,0),y(cb,sb,0);
         V p=center+x*4.75f,q=center+y*4.75f;
         face(9,p,q,center+y*5.27f,center+x*5.27f,0xaf9cc4);
         tube(p,q,.087f,color);
         if((j&3)==0)glow(p,.69f,.69f,color);
         if(j%2==0)tube(center+x*5.28f,center+y*5.28f,.048f,0xffbb62);
+        ca=cb;sa=sb;
     }
     for(int marker=-1;marker<=1;marker+=2){
         V p=center+V(marker*4.35f,0,0);
@@ -177,9 +179,10 @@ static void jelly(V p,float size,float t){
     V up(0,1,0);
     int warm=p.x<0;
     unsigned c=warm?0xff719e:0x54dfff;
+    float ca=1.0f,sa=0.0f;
     for(int i=0;i<n;i++){
-        float a=2*pi*i/n,b=2*pi*(i+1)/n;
-        V x=p+V(r*C(a),0,r*S(a)),y=p+V(r*C(b),0,r*S(b));
+        float a=2*pi*i/n,b=2*pi*(i+1)/n,cb=C(b),sb=S(b);
+        V x=p+V(r*ca,0,r*sa),y=p+V(r*cb,0,r*sb);
         V top=p+up*(size*.83f);
         V u=x*.72f+top*.28f+up*(.32f*r);
         V v=y*.72f+top*.28f+up*(.32f*r);
@@ -193,6 +196,7 @@ static void jelly(V p,float size,float t){
                 tube(q,end,.019f*size,k<3?0xa64ddc:0x357bc2);q=end;
             }
         }
+        ca=cb;sa=sb;
     }
     glow(p+up*(size*.27f),size*1.6f,size,warm?0xa32066:0x433cf7);
     glow(p,size*.65f,size*.51f,0x79ffff);
@@ -216,12 +220,14 @@ static void relay(){
         V x(C(tilt),0,S(tilt)),y(0,1,0);
         float r=4.1f+k*.65f;
         int segments=16+choice[GEOM]*6;
+        float a0=clockT*5,ca=C(a0),sa=S(a0);
         for(int i=0;i<segments;i++){
-            float a=2*pi*i/segments+clockT*5,b=a+2*pi/segments;
-            V p=x*C(a)+y*S(a),q=x*C(b)+y*S(b);
+            float b=2*pi*(i+1)/segments+a0,cb=C(b),sb=S(b);
+            V p=x*ca+y*sa,q=x*cb+y*sb;
             face(3,core+p*r,core+q*r,core+q*(r+.39f),core+p*(r+.39f),0x89baff);
             tube(core+p*r,core+q*r,.078f,k==1?0xff6724:0x1cfff5);
             if(i%4==0)glow(core+p*r,.52f,.52f,0x26dcff);
+            ca=cb;sa=sb;
         }
     }
     float power=clamp((clockT-.59f)*5);
@@ -310,14 +316,16 @@ static void trench(){
         if(extended?!inView(V(0,7,z+3),12):(z<eye.z-12||z>eye.z+50))continue;
         int n=12+choice[GEOM]*4;
         V center(0,5,z);
+        float ca=1.0f,sa=0.0f;
         for(int j=0;j<n;j++){
-            float a=j*2*pi/n,b=(j+1)*2*pi/n;
-            V x(C(a),S(a),0),y(C(b),S(b),0);
+            float b=(j+1)*2*pi/n,cb=C(b),sb=S(b);
+            V x(ca,sa,0),y(cb,sb,0);
             V p=center+x*5.9f,q=center+y*5.9f,w(0,0,.67f);
             face(3,p,q,center+y*6.5f,center+x*6.5f);
             face(9,p,q,q+w,p+w,0x68bace);
             tube(p,q,.065f,i%3?0x12ffd1:0xff7516);
             if(j%5==0)glow(p,1,1,0x43aaff);
+            ca=cb;sa=sb;
         }
         for(int s=-1;s<=1;s+=2){
             slab(9,s*4.83f,1.4f,z+4,.65f,.32f,4);

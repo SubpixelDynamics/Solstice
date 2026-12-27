@@ -202,16 +202,18 @@ static void beacon(){
         glow(start,1.4f,1.4f,0x8986ff);
     }
     int n=12+choice[GEOM]*8;
+    float step=2*pi/n;
     for(int k=0;k<4;k++){
         float phase=clockT*16+k*pi*.5f;
         unsigned col=k%2?0xff286b:0x20dfff;
+        float ca=1.0f,sa=0.0f,ya=14+3.4f*S(phase);
         for(int j=0;j<n;j++){
-            float t=2*pi*j/n;
-            V a(6*C(t),14+3.4f*S(t+phase),91+6*S(t));
-            t+=2*pi/n;
-            V b(6*C(t),14+3.4f*S(t+phase),91+6*S(t));
+            float t2=(j+1)*step,cb=C(t2),sb=S(t2),yb=14+3.4f*S(t2+phase);
+            V a(6*ca,ya,91+6*sa);
+            V b(6*cb,yb,91+6*sb);
             tube(a,b,.093f,col);beam(a,b,.27f,col);
             if(!(j%4))glow(a,.86f,.86f,col);
+            ca=cb;sa=sb;ya=yb;
         }
     }
     {
@@ -267,13 +269,15 @@ static void metropolis(){
         }
         if(extended||eye.z>4){
             int n=32+choice[GEOM]*8;
+            float ca=1.0f,sa=0.0f;
             for(int j=0;j<n;j++){
-                float a=2*pi*j/n,b=2*pi*(j+1)/n;
-                V p(9*C(a),.69f,91+9*S(a)),q(9*C(b),.69f,91+9*S(b));
-                V u(12*C(a),.69f,91+12*S(a)),v(12*C(b),.69f,91+12*S(b));
+                float b=2*pi*(j+1)/n,cb=C(b),sb=S(b);
+                V p(9*ca,.69f,91+9*sa),q(9*cb,.69f,91+9*sb);
+                V u(12*ca,.69f,91+12*sa),v(12*cb,.69f,91+12*sb);
                 face(9,p,q,v,u,0x746792);
                 tube(p,q,.094f,0xff3377);tube(u,v,.085f,0x44edff);
                 if(j%3==0){glow(u,.9f,.9f,0x38dfff);glow(p,.92f,.92f,0xff2a69);}
+                ca=cb;sa=sb;
             }
         }
         for(int end=0;end<2;end++)for(int n=-3;n<=3;n++)

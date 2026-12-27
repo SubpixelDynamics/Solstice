@@ -4,7 +4,7 @@
 static const char *renderNames[]={"original","single","hybrid","accelerated","showcase"};
 static int renderer;
 static int batchSize, adaptive;
-static int advanced(){return renderer>=3;}
+static __inline int advanced(){return renderer>=3;}
 static int extraTile(int i){return advanced()&&(i==6||(renderer==4&&i>=15&&i<=18));}
 
 
@@ -124,6 +124,6 @@ static void configure(Test *c){
  note("BENCH preset=%s frames=%d repeats=%d estimate=%u nominal_with_buffers_and_books=%u",value(PRESET),frames,repeats,estimate,required());
  for(int i=0;i<ROWS;i++)note("OPTION %s %s",menu[i].flag,value(i));
 }
-static int bankIndex(int m){return slot+m;}
+static __inline int bankIndex(int m){return slot+m;}
 
 

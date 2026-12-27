@@ -17,19 +17,43 @@ struct Route {
 static Route route;
 static int frameIndex=-1,stamp;
 static const Surface *batchFace;
-struct Cached { V p;float shade;int frame; };
+struct Cached {
+    V p;
+    float shade,sx,sy,sz,hw,alpha;
+    int frame;
+    unsigned char clip;
+};
 static Cached transformed[16384];
 static float flickerC,flickerS;
-static V cachedPoint(int k){
-    int i=batchFace->index[k];
+static inline unsigned char pointClip(const V &p){
+    return (unsigned char)((p.z-.55f<0)|
+        ((p.z*320.0f-p.x*382.0f<0)<<1)|
+        ((p.z*320.0f+p.x*382.0f<0)<<2)|
+        ((p.z*240.0f-p.y*382.0f<0)<<3)|
+        ((p.z*240.0f+p.y*382.0f<0)<<4));
+}
+static inline const Cached *cachedIndex(int i){
     Cached &out=transformed[i];
     if(out.frame!=stamp){
-        LightPoint &v=route.point[i];
+        const LightPoint &v=route.point[i];
         out.p=camera(v.world);
         out.shade=v.ambient+.13f*(v.cosZ*flickerC-v.sinZ*flickerS);
+        unsigned char c=pointClip(out.p);
+        out.clip=c;
+        if(!c){
+            float w=1.0f/out.p.z;
+            out.sx=width*clamp(.5f+(382.0f/640.0f)*out.p.x*w);
+            out.sy=height*clamp(.5f-(382.0f/480.0f)*out.p.y*w);
+            out.sz=63500.0f-34500.0f*w;
+            out.hw=.5f*w;
+            out.alpha=255.0f*(1.0f-.74f*clamp((out.p.z-12.0f)*(1.0f/55.0f)));
+        }
         out.frame=stamp;
     }
-    return out.p;
+    return &out;
+}
+static inline V cachedPoint(int k){
+    return cachedIndex(batchFace->index[k])->p;
 }
 #ifdef ROUTE_COMPILER
 #include "../tools/coverage.h"
@@ -53,9 +77,8 @@ static int loadRoute(){
 #endif
 // A reflected point can contribute only where its sightline intersects the canal.
 // Half-spaces are linear before division, so reject only on a common outside plane.
-static int outsideWater(V p){
+static inline int outsideWater(const V &p){
     float den=eye.y+p.y;
     float x=p.x*eye.y+eye.x*p.y,z=p.z*eye.y+eye.z*p.y;
     return (x<-3.28f*den)|((x>3.28f*den)<<1)|((z<-14.1f*den)<<2)|((z>58.1f*den)<<3);
 }
-
