@@ -56,23 +56,85 @@ static int checkRoute(){
                        fabs(v.r-b.r)>.2||fabs(v.g-b.g)>.2||fabs(v.b-b.b)>.2){printf("coord k=%d m=%d j=%d x=%f %f shade=%f %f\n",k,m,j,v.x,b.x,v.r,b.r);return 6;}
                 }
             }
-            if(renderer==3){raster();memcpy(reference,depth,sizeof(depth));}
+            raster();memcpy(reference,depth,sizeof(depth));
             diagnostic=NORMAL;if(!prepare(cases,time))return 7;
             for(m=0;m<28;m++){
                 if(count[m]&&!active[m==27?23:m])return 8;
                 total+=counts[m]/3;saved+=(counts[m]-count[m])/3;
             }
-            if(renderer==3){
-                raster();
-                if(memcmp(reference,depth,sizeof(depth))){
-                    if(different<4)printf("depth mismatch at %d\n",k);
-                    different++;
-                }
+            raster();
+            if(memcmp(reference,depth,sizeof(depth))){
+                if(different<4)printf("depth mismatch at %d\n",k);
+                different++;
             }
         }
         printf("renderer=%d extended=%d triangles=%d hidden=%d depth mismatches=%d\n",renderer,extended,total,saved,different);
     }
-    return different?9:0;
+    if(different)return 9;
+    useTSC=testCycles();
+    for(renderer=3;renderer<=4;renderer++)for(extended=0;extended<=1;extended++){
+        preset(0);choice[REFLECT]=1;tune=LATE|SUN|TEX|CLEARZ|LOD;plan();
+        int totalFast=0,totalFallback=0;
+        for(int k=0;k<72;k++){
+            float time=k/71.f;
+            frameIndex=630+k;
+            diagnostic=NORMAL;cpu=NULL;
+            if(!prepare(cases,time))return 10;
+            int normFast=fastFaces,normFall=fallbackFaces,normCull=culled,m;
+            for(m=0;m<28;m++){
+                counts[m]=count[m];memcpy(baseline[m],list[m],sizeof(C3D_VTCF)*count[m]);
+            }
+            CpuRow row;memset(&row,0,sizeof(row));
+            diagnostic=CPU_PARTS;cpu=&row;cpuStage=0;
+            double t0=nowMS();cpuStart=t0;
+            if(useTSC)lastCycles=readCycles();
+            if(!prepare(cases,time))return 11;
+            finishCPU(t0);
+            if(fastFaces!=normFast||fallbackFaces!=normFall||culled!=normCull)return 12;
+            if(row.faces<normFast+normFall||row.marks<=0)return 13;
+            for(m=0;m<28;m++){
+                if(count[m]!=counts[m]||memcmp(list[m],baseline[m],sizeof(C3D_VTCF)*count[m]))return 14;
+            }
+            totalFast+=fastFaces;totalFallback+=fallbackFaces;
+        }
+        if(!totalFast||!totalFallback)return 15;
+        printf("cpu parity renderer=%d extended=%d fast=%d fallback=%d\n",renderer,extended,totalFast,totalFallback);
+    }
+    diagnostic=NORMAL;cpu=NULL;city=0;
+    for(int rMode=0;rMode<3;rMode++){
+        renderer=rMode==0?0:rMode+2;
+        for(extended=0;extended<=1;extended++){
+            int fxTris[4]={0,0,0,0};
+            for(int pCase=0;pCase<4;pCase++){
+                if(pCase==2&&!renderer){preset(1);tune=0;}
+                else{
+                    preset(0);
+                    if(renderer){choice[REFLECT]=1;tune=LATE|SUN|TEX|CLEARZ|LOD;}
+                    else tune=511;
+                    change(PARTICLES,pCase==0?0:pCase==1?4:pCase==2?6:8);
+                }
+                plan();
+                for(int k=0;k<72;k++){
+                    frameIndex=(advanced()&&choice[GEOM]==2)?630+k:-1;
+                    if(!prepare(cases,k/71.f))return 16;
+                    for(int m=0;m<28;m++){
+                        int n=count[m];
+                        if(n%3||n>12288)return 17;
+                        for(int j=0;j<n;j++){
+                            C3D_VTCF &v=list[m][j];
+                            if(!_finite(v.x)||!_finite(v.y)||!_finite(v.z)||!_finite(v.w)||
+                               !(v.x>=0&&v.x<=width&&v.y>=0&&v.y<=height&&v.w>0))return 18;
+                        }
+                    }
+                    fxTris[pCase]+=count[6]/3;
+                }
+            }
+            if(!(fxTris[0]<fxTris[1]&&fxTris[1]<fxTris[2]&&fxTris[2]<fxTris[3]))return 19;
+            printf("particles renderer=%d extended=%d fx_tris=%d/%d/%d/%d\n",
+                   renderer,extended,fxTris[0],fxTris[1],fxTris[2],fxTris[3]);
+        }
+    }
+    return 0;
 }
 }
 int main(){_controlfp(_PC_53|_RC_NEAR,_MCW_PC|_MCW_RC);return Vault::checkRoute();}

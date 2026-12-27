@@ -4,7 +4,7 @@
 static const char *renderNames[]={"original","single","hybrid","accelerated","showcase"};
 static int renderer;
 static int batchSize, adaptive;
-static int advanced(){return renderer>=3;}
+static __inline int advanced(){return renderer>=3;}
 static int extraTile(int i){return advanced()&&(i==6||(renderer==4&&i>=15&&i<=18));}
 
 
@@ -114,6 +114,7 @@ static void configure(Test *c){
  note("OPTION --renderer %s",renderNames[renderer]);
  note("OPTION --mask %d",tune);
  note("OPTION --profile %d",profiling);
+ note("OPTION --zclear %s",syncZClear?"lock":"async");
  note("OPTION --range %s",extended?"extended":"classic");
  note("OPTION --scene %s",flightNames[city]);
  c->format=choice[FORMAT]?20:4;c->size=512;c->mips=choice[MIPS];c->filter=c->mips?5:2;
@@ -124,6 +125,6 @@ static void configure(Test *c){
  note("BENCH preset=%s frames=%d repeats=%d estimate=%u nominal_with_buffers_and_books=%u",value(PRESET),frames,repeats,estimate,required());
  for(int i=0;i<ROWS;i++)note("OPTION %s %s",menu[i].flag,value(i));
 }
-static int bankIndex(int m){return slot+m;}
+static __inline int bankIndex(int m){return slot+m;}
 
 

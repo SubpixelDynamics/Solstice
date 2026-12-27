@@ -17,18 +17,30 @@ static void jungleTravel(){
     V p(v[0],v[1],v[2]);
     aim(p,p+V(S(a)*cp,sp,C(a)*cp),v[5]);
 }
+static float bushAng=-1e30f,bushCos=1.0f,bushSin=0.0f;
 static void bush(V p,float w,float h,unsigned tint){
-    V x=V(C(angle),0,-S(angle))*w,y(0,h,0);
+    if(angle!=bushAng){bushAng=angle;bushCos=C(angle);bushSin=-S(angle);}
+    V x=V(bushCos*w,0,bushSin*w),y(0,h,0);
     face(27,p-x+y,p+x+y,p+x-y,p-x-y,tint);
 }
 static void palm(V p,float h,int quality){
     float phase=p.x+2*p.z;
     V lean(.93f*S(phase),0,.73f*C(phase));
     V crown=p+lean+V(0,h,0);
+    static int initTrunk;
+    static float p6c[7],p6s[7],p4c[5],p4s[5];
+    if(!initTrunk){
+        int t;
+        for(t=0;t<6;++t){float a=t*2*pi/6;p6c[t]=C(a);p6s[t]=S(a);}
+        p6c[6]=C(5*2*pi/6+2*pi/6);p6s[6]=S(5*2*pi/6+2*pi/6);
+        for(t=0;t<4;++t){float a=t*2*pi/4;p4c[t]=C(a);p4s[t]=S(a);}
+        p4c[4]=C(3*2*pi/4+2*pi/4);p4s[4]=S(3*2*pi/4+2*pi/4);
+        initTrunk=1;
+    }
     int n=quality?6:4;
+    const float *tc=quality?p6c:p4c,*ts=quality?p6s:p4s;
     for(int j=0;j<n;j++){
-        float a=j*2*pi/n,b=a+2*pi/n;
-        V x(C(a),0,S(a)),y(C(b),0,S(b));
+        V x(tc[j],0,ts[j]),y(tc[j+1],0,ts[j+1]);
         // Reject the back of the tapered trunk, including the lean.
         if(extended){
             V normal=x+y,view=eye-p;
@@ -198,13 +210,21 @@ static void macaw(V p,float t,float scale){
     }
 }
 static void lotus(V p,float size,int petals){
+    static int initLotus;
+    static float lax[8],laz[8],lbx[8],lbz[8],llift[8];
+    if(!initLotus){
+        for(int k=0;k<8;++k){
+            float a=k*pi*.25f,b=a+.79f;
+            lax[k]=C(a);laz[k]=S(a);lbx[k]=C(b);lbz[k]=S(b);llift[k]=.29f+.17f*S(k*8.f);
+        }
+        initLotus=1;
+    }
     V up(0,1,0);
     for(int i=0;i<8;i++){
-        float a=i*pi*.25f,b=a+.79f;
-        V x(C(a),.044f,S(a)),y(C(b),.044f,S(b));
+        V x(lax[i],.044f,laz[i]),y(lbx[i],.044f,lbz[i]);
         if(i!=2)face(3,p,p+x*size,p+y*size,p,0x62b748);
         if(petals){
-            V tip=p+(x*.36f+up*(.29f+.17f*S(i*8.f)))*size;
+            V tip=p+(x*.36f+up*llift[i])*size;
             V mid=(p+tip)*.5f,w(-x.z*.091f*size,0,x.x*.091f*size);
             face(3,p,mid+w,tip,mid-w,0xff4dae);
             tube(mid,tip,.046f*size,0xff3984);
