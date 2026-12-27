@@ -127,6 +127,7 @@ struct Device {
     C3D_HRC context;C3D_3DCIFINFO info;int exclusive,mode,initialized,active,zAttached;
     int displayFormat;unsigned pitch,zPitch;void *drawPtr,*zPtr;
 } dev;
+static int useFill,zVerified;
 static int state(C3D_ERSID id,void *data)
 {
     if(recording)recording->states++;
@@ -165,7 +166,7 @@ static void closeDevice(void)
     if(dev.back)dev.back->lpVtbl->Release(dev.back);if(dev.front)dev.front->lpVtbl->Release(dev.front);
     if(dev.mode)cleanupStatus("RestoreDisplayMode",dev.dd->lpVtbl->RestoreDisplayMode(dev.dd));
     if(dev.exclusive)cleanupStatus("normal cooperative",dev.dd->lpVtbl->SetCooperativeLevel(dev.dd,window,DDSCL_NORMAL));
-    if(dev.dd)dev.dd->lpVtbl->Release(dev.dd);memset(&dev,0,sizeof(dev));
+    if(dev.dd)dev.dd->lpVtbl->Release(dev.dd);memset(&dev,0,sizeof(dev));zVerified=0;
     if(api.drawDLL)FreeLibrary(api.drawDLL);if(api.dll)FreeLibrary(api.dll);memset(&api,0,sizeof(api));
 }
 static HRESULT WINAPI enumMode(LPDDSURFACEDESC d,LPVOID)
@@ -222,7 +223,6 @@ static int bindTarget(void)
     r.left=r.top=0;r.right=width;r.bottom=height;
     return state(C3D_ERS_SURF_DRAW_PTR,&dev.drawPtr)&&val(C3D_ERS_SURF_DRAW_PITCH,dev.pitch)&&val(C3D_ERS_SURF_DRAW_PF,dev.displayFormat)&&state(C3D_ERS_SURF_VPORT,&r);
 }
-static int useFill;
 static int depthClear(int method)
 {
     DDSURFACEDESC d;DDBLTFX fx;HRESULT hr;unsigned bytes;
@@ -230,12 +230,14 @@ static int depthClear(int method)
         memset(&d,0,sizeof(d));d.dwSize=sizeof(d);d.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT|DDSD_ZBUFFERBITDEPTH;
         d.dwWidth=width;d.dwHeight=height;d.dwZBufferBitDepth=16;d.ddsCaps.dwCaps=DDSCAPS_ZBUFFER|DDSCAPS_VIDEOMEMORY;
         DD(dev.dd->lpVtbl->CreateSurface(dev.dd,&d,&dev.z,NULL));
-        DD(dev.back->lpVtbl->AddAttachedSurface(dev.back,dev.z));dev.zAttached=1;
+        DD(dev.back->lpVtbl->AddAttachedSurface(dev.back,dev.z));dev.zAttached=1;zVerified=0;
     }
     if(method==2){
         memset(&fx,0,sizeof(fx));fx.dwSize=sizeof(fx);fx.dwFillDepth=65535;
         hr=dev.z->lpVtbl->Blt(dev.z,NULL,NULL,NULL,DDBLT_DEPTHFILL|DDBLT_WAIT,&fx);
         if(hr!=DD_OK)return error("depth DDraw fill (no fallback)",hr);
+        if(zVerified&&dev.zPtr&&dev.zPitch==dev.pitch)
+            return state(C3D_ERS_SURF_Z_PTR,&dev.zPtr)&&val(C3D_ERS_SURF_Z_PITCH,dev.pitch);
     }
     if(!lockSurface(dev.z,&d))return 0;
     bytes=((height-1)*dev.pitch+width)*2;
@@ -248,6 +250,7 @@ static int depthClear(int method)
         WORD *z=(WORD*)d.lpSurface;
         if(z[0]!=65535 || z[(height-1)*stride+width-1]!=65535){unlockSurface(dev.z);return error("depth fill readback mismatch",0);}
         if(stride!=dev.pitch)for(at=width;at<limit;at+=stride)memset(z+at,255,2*((limit-at<gap)?limit-at:gap));
+        else zVerified=1;
     }
     dev.zPtr=d.lpSurface;dev.zPitch=(unsigned)d.lPitch/2;if(!unlockSurface(dev.z))return 0;
     return state(C3D_ERS_SURF_Z_PTR,&dev.zPtr)&&val(C3D_ERS_SURF_Z_PITCH,dev.pitch);
@@ -570,10 +573,32 @@ struct V{
 };
 static V eye,R,U,F;
 static float clockT,angle;
-static int mirror,rich,count[28],overflow,tris;
+static int mirror,rich,count[28],realCount[28],overflow,tris;
 static C3D_VTCF list[28][12288];
 static double spans[10000];
 static int loads[10000];
+static float waterX0,waterY0,waterX1,waterY1;
+static int waterVisible;
+static C3D_HTX boundTex;
+static float cosTab[257];
+static int cosReady;
+static void initCos(){
+    if(cosReady)return;
+    for(int i=0;i<=256;++i)cosTab[i]=(float)cos((float)i*(2.0f*pi/256.0f));
+    cosReady=1;
+}
+static inline float fastCos(float a){
+    float f=a*(256.0f/(2.0f*pi));
+    int i=(int)floor((double)f);
+    float t=f-(float)i;
+    int idx=i&255;
+    return cosTab[idx]+(cosTab[idx+1]-cosTab[idx])*t;
+}
+static int bindTex(C3D_HTX h){
+    if(h==boundTex)return 1;
+    boundTex=h;
+    return state(C3D_ERS_TMAP_SELECT,&h);
+}
 struct Point{V p;float u,v;};
 static float plane(const V &p,int side){
     switch(side){case 0:return p.z-.55f;case 1:return p.z*320-p.x*382;
@@ -602,34 +627,130 @@ static int inView(V center,float radius){
     return p.z+radius>=.55f && fabs(p.x)*382<=320*p.z+500*radius &&
         fabs(p.y)*382<=240*p.z+452*radius;
 }
-// Only solid, previously emitted convex quads may hide later faces.
-// Require a strict depth gap and an interior margin on every edge.
-struct Blocker { float x[4],y[4],c[4],farZ; };
-static Blocker blocks[8];
+// Only solid, previously emitted real-world convex polygons may hide later faces.
+// Combine exact camera-space plane blockers with a conservative 64x48 L1 Hi-Z grid
+// (Greene 1993) to reject hidden faces without false culling.
+struct Blocker { int nv; float x[8],y[8],c[8],farZ,nx,ny,nz,nd; };
+static Blocker blocks[16];
 static int blockCount,culled;
-static int hidden(const C3D_VTCF *v,int n,int m){
+static const int HZW=64,HZH=48;
+static float hiz[HZH][HZW],cellW,cellH;
+static void clearOcc(){
+    blockCount=culled=0;
+    cellW=(float)width/(float)HZW;cellH=(float)height/(float)HZH;
+    for(int y=0;y<HZH;++y)for(int x=0;x<HZW;++x)hiz[y][x]=65535.0f;
+}
+static int hizOccluded(const C3D_VTCF *v,int n){
+    float nearZ=v[0].z,minX=v[0].x,maxX=v[0].x,minY=v[0].y,maxY=v[0].y;
+    int i;
+    for(i=1;i<n;++i){
+        if(v[i].z<nearZ)nearZ=v[i].z;
+        if(v[i].x<minX)minX=v[i].x;if(v[i].x>maxX)maxX=v[i].x;
+        if(v[i].y<minY)minY=v[i].y;if(v[i].y>maxY)maxY=v[i].y;
+    }
+    int cx0=(int)floor((double)((minX-1.0f)/cellW));
+    int cx1=(int)floor((double)((maxX+1.0f)/cellW));
+    int cy0=(int)floor((double)((minY-1.0f)/cellH));
+    int cy1=(int)floor((double)((maxY+1.0f)/cellH));
+    if(cx0<0)cx0=0;if(cx1>=HZW)cx1=HZW-1;
+    if(cy0<0)cy0=0;if(cy1>=HZH)cy1=HZH-1;
+    for(int cy=cy0;cy<=cy1;++cy)for(int cx=cx0;cx<=cx1;++cx)
+        if(nearZ<=hiz[cy][cx]+4.0f)return 0;
+    return 1;
+}
+static void hizInsert(const C3D_VTCF *v,int n){
+    float area2=0.0f;
+    int h,i,e;
+    for(h=0;h<n;++h){int hn=(h+1)%n;area2+=v[h].x*v[hn].y-v[h].y*v[hn].x;}
+    if((float)fabs((double)area2)<(float)(width*height)*0.006f)return;
+    int bestI=1,bestJ=2;float bestA=0.0f;
+    for(i=2;i<n;++i){
+        float a=(float)fabs((double)((v[i-1].x-v[0].x)*(v[i].y-v[0].y)-(v[i-1].y-v[0].y)*(v[i].x-v[0].x)));
+        if(a>bestA){bestA=a;bestI=i-1;bestJ=i;}
+    }
+    if(bestA<400.0f)return;
+    float ax=v[bestI].x-v[0].x,ay=v[bestI].y-v[0].y,az=v[bestI].z-v[0].z;
+    float bx=v[bestJ].x-v[0].x,by=v[bestJ].y-v[0].y,bz=v[bestJ].z-v[0].z;
+    float det=ax*by-ay*bx;
+    if((float)fabs((double)det)<1e-2f)return;
+    float invD=1.0f/det;
+    float dzdx=(az*by-ay*bz)*invD,dzdy=(ax*bz-az*bx)*invD;
+    float z0=v[0].z-dzdx*v[0].x-dzdy*v[0].y;
+    float polyFarZ=v[0].z;
+    for(i=1;i<n;++i)if(v[i].z>polyFarZ)polyFarZ=v[i].z;
+    float sign=area2>0.0f?1.0f:-1.0f;
+    float ex[12],ey[12],ec[12];
+    float minX=(float)width,maxX=0.0f,minY=(float)height,maxY=0.0f;
+    for(e=0;e<n;++e){
+        if(v[e].x<minX)minX=v[e].x;if(v[e].x>maxX)maxX=v[e].x;
+        if(v[e].y<minY)minY=v[e].y;if(v[e].y>maxY)maxY=v[e].y;
+        int en=(e+1)%n;
+        float nx=sign*(v[e].y-v[en].y),ny=sign*(v[en].x-v[e].x);
+        float len=(float)sqrt((double)(nx*nx+ny*ny));
+        if(len<1e-4f){ex[e]=ey[e]=0.0f;ec[e]=-1e9f;continue;}
+        nx/=len;ny/=len;ex[e]=nx;ey[e]=ny;
+        ec[e]=nx*v[e].x+ny*v[e].y+0.5f*cellW*(float)fabs((double)nx)+0.5f*cellH*(float)fabs((double)ny)+1.5f;
+    }
+    int cx0=(int)(minX/cellW),cx1=(int)(maxX/cellW),cy0=(int)(minY/cellH),cy1=(int)(maxY/cellH);
+    if(cx0<0)cx0=0;if(cx1>=HZW)cx1=HZW-1;
+    if(cy0<0)cy0=0;if(cy1>=HZH)cy1=HZH-1;
+    float halfZ=0.5f*cellW*(float)fabs((double)dzdx)+0.5f*cellH*(float)fabs((double)dzdy)+8.0f;
+    for(int cy=cy0;cy<=cy1;++cy){
+        float py=((float)cy+0.5f)*cellH;
+        for(int cx=cx0;cx<=cx1;++cx){
+            float px=((float)cx+0.5f)*cellW;
+            float cellMaxZ=z0+dzdx*px+dzdy*py+halfZ;
+            if(cellMaxZ>polyFarZ+8.0f)cellMaxZ=polyFarZ+8.0f;
+            if(cellMaxZ>=hiz[cy][cx])continue;
+            int inside=1;
+            for(e=0;e<n;++e)if(ex[e]*px+ey[e]*py<ec[e]){inside=0;break;}
+            if(inside)hiz[cy][cx]=cellMaxZ;
+        }
+    }
+}
+static int hidden(const C3D_VTCF *v,const Point *q,int n,int m){
     float nearZ=v[0].z,farZ=nearZ;
-    for(int j=1;j<n;j++){if(v[j].z<nearZ)nearZ=v[j].z;if(v[j].z>farZ)farZ=v[j].z;}
-    for(int k=0;k<blockCount;k++){
+    int j,k,i,p,h,e;
+    for(j=1;j<n;++j){if(v[j].z<nearZ)nearZ=v[j].z;if(v[j].z>farZ)farZ=v[j].z;}
+    for(k=0;k<blockCount;++k){
         const Blocker &b=blocks[k];
-        if(nearZ<=b.farZ+4)continue;
+        int behind=nearZ>b.farZ+4.0f;
+        if(!behind){
+            behind=1;
+            for(p=0;p<n;++p){
+                if(b.nx*q[p].p.x+b.ny*q[p].p.y+b.nz*q[p].p.z+b.nd>=-0.05f){behind=0;break;}
+            }
+        }
+        if(!behind)continue;
         int inside=1;
-        for(int i=0;i<4&&inside;i++)for(int p=0;p<n;p++)
+        for(i=0;i<b.nv&&inside;++i)for(p=0;p<n;++p)
             if(b.x[i]*v[p].x+b.y[i]*v[p].y<=b.c[i]){inside=0;break;}
         if(inside){culled++;return 1;}
     }
-    if(n==4&&blockCount<8&&m>0&&m<=11&&m!=5&&m!=6){
-        float a=0;
-        for(int h=0;h<4;h++)a+=v[h].x*v[(h+1)%4].y-v[h].y*v[(h+1)%4].x;
-        if(fabs(a)>width*height*.06f){
-            Blocker &b=blocks[blockCount];float sign=a>0?1.f:-1.f;
-            b.farZ=farZ;
-            for(int e=0;e<4;e++){
-                b.x[e]=sign*(v[e].y-v[(e+1)%4].y);
-                b.y[e]=sign*(v[(e+1)%4].x-v[e].x);
-                b.c[e]=b.x[e]*v[e].x+b.y[e]*v[e].y+(float)(fabs(b.x[e])+fabs(b.y[e]));
+    if(hizOccluded(v,n)){culled++;return 1;}
+    if(m>0&&m<=11&&m!=5&&m!=6&&m!=8){
+        if(m!=1)hizInsert(v,n);
+        if(blockCount<16&&n>=3&&n<=8){
+            float a=0.0f;
+            for(h=0;h<n;++h){int hn=(h+1)%n;a+=v[h].x*v[hn].y-v[h].y*v[hn].x;}
+            if((float)fabs((double)a)>(float)(width*height)*0.03f){
+                V e1=q[1].p-q[0].p,e2=q[2].p-q[0].p;
+                V nm(e1.y*e2.z-e1.z*e2.y,e1.z*e2.x-e1.x*e2.z,e1.x*e2.y-e1.y*e2.x);
+                float len=(float)sqrt((double)(nm.x*nm.x+nm.y*nm.y+nm.z*nm.z));
+                if(len>1e-4f){
+                    nm=nm*(1.0f/len);
+                    float nd=-(nm.x*q[0].p.x+nm.y*q[0].p.y+nm.z*q[0].p.z);
+                    if(nd<0.0f){nm=nm*-1.0f;nd=-nd;}
+                    Blocker &b=blocks[blockCount++];float sign=a>0.0f?1.0f:-1.0f;
+                    b.nv=n;b.farZ=farZ;b.nx=nm.x;b.ny=nm.y;b.nz=nm.z;b.nd=nd;
+                    for(e=0;e<n;++e){
+                        int en=(e+1)%n;
+                        b.x[e]=sign*(v[e].y-v[en].y);
+                        b.y[e]=sign*(v[en].x-v[e].x);
+                        b.c[e]=b.x[e]*v[e].x+b.y[e]*v[e].y+1.5f*(float)(fabs((double)b.x[e])+fabs((double)b.y[e]));
+                    }
+                }
             }
-            blockCount++;
         }
     }
     return 0;
@@ -650,9 +771,17 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     if(q[0].p.z<.55f&&q[1].p.z<.55f&&q[2].p.z<.55f&&q[3].p.z<.55f)return;
     q[0].u=q[3].u=du;q[1].u=q[2].u=du+us;
     q[0].v=q[1].v=dv;q[2].v=q[3].v=dv+vs;
-    // The lily-pad fan uses a repeated fourth vertex.
-    if(extended&&city==4&&m==3&&a.x==d.x&&a.y==d.y&&a.z==d.z)n=3;
-    for(int s=0;s<5;++s){
+    // Collapse degenerate quad triangles (spires, crystals, lily pads) before clipping.
+    if(a.x==b.x&&a.y==b.y&&a.z==b.z){q[1]=q[2];q[2]=q[3];n=3;}
+    else if(extended&&city==4&&m==3&&a.x==d.x&&a.y==d.y&&a.z==d.z)n=3;
+    int allOut=31,anyOut=0,s;
+    for(i=0;i<n;++i){
+        int code=0;
+        for(s=0;s<5;++s)if(plane(q[i].p,s)<0.0f)code|=1<<s;
+        allOut&=code;anyOut|=code;
+    }
+    if(allOut)return;
+    if(anyOut)for(s=0;s<5;++s){
         float distances[12];int inside=0;
         for(i=0;i<n;++i){distances[i]=plane(q[i].p,s);if(distances[i]>=0)inside++;}
         if(!inside)return;if(inside==n)continue;
@@ -699,15 +828,20 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
         for(int h=0;h<n;h++)project(proj[h],q[h].p,1/q[h].p.z,q[h]);
         cpuPart(4);
     }
+    float bminX=(float)width,bmaxX=0.0f,bminY=(float)height,bmaxY=0.0f;
     for(i=0;i<n;++i){
         C3D_VTCF &v=proj[i];V p=q[i].p;float w=1/p.z;
         if(!cpu)project(v,p,w,q[i]);
+        if(mirror&&!city){
+            if(v.x<bminX)bminX=v.x;if(v.x>bmaxX)bmaxX=v.x;
+            if(v.y<bminY)bminY=v.y;if(v.y>bmaxY)bmaxY=v.y;
+        }
         float fade=.74f*clamp((p.z-12)/55);
         v.r=((col>>16)&255)*(mirror?.47f:1.0f);v.g=((col>>8)&255)*(mirror?.65f:1.0f);v.b=(col&255)*(mirror?.81f:1.0f);
         if(!city&&m!=6&&m!=7&&m!=10&&m!=5&&m!=13&&m!=26&&m!=24&&m!=27){
             float nearZ=eye.z+F.z*p.z+R.z*p.x+U.z*p.y;
             float sunlit=clamp((nearZ-7)*.18f);
-            float shade=.42f+.43f*sunlit+.13f*C(nearZ*1.35f+clockT*7);
+            float shade=.42f+.43f*sunlit+.13f*fastCos(nearZ*1.35f+clockT*7);
             v.r*=shade;v.g*=shade*.96f;v.b*=.62f+shade*.38f;
         }
         if(city){
@@ -726,8 +860,12 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
         }
         v.a=m==5?(choice[REFLECT]?(city==4?126.f:city?144.f:126.0f):232.0f):m==13?(city?205.f:78.0f):255*(1-fade);
     }
+    if(mirror&&!city&&(!waterVisible||bmaxX<waterX0-1.0f||bminX>waterX1+1.0f||bmaxY<waterY0-1.0f||bminY>waterY1+1.0f)){
+        culled++;return;
+    }
     if(cpu)cpuPart(5);
-    if((tune&OCC)&&hidden(proj,n,m))return;
+    if((tune&OCC)&&!mirror&&hidden(proj,q,n,m))return;
+    float invUs=us==1.0f?1.0f:1.0f/us,invVs=vs==1.0f?1.0f:1.0f/vs;
     for(i=2;i<n;++i){
         float area=(proj[i-1].x-proj[0].x)*(proj[i].y-proj[0].y)-(proj[i-1].y-proj[0].y)*(proj[i].x-proj[0].x);
         if(area>-.45f&&area<.45f)continue;
@@ -736,8 +874,8 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
             C3D_VTCF *out=list[lm]+count[lm];
             for(int h=0;h<3;++h){
                 out[h]=v[h];
-                out[h].s=lu*v[h].w+ls*(v[h].s-du*v[h].w)/us;
-                out[h].t=lv*v[h].w+lt*(v[h].t-dv*v[h].w)/vs;
+                out[h].s=lu*v[h].w+ls*(v[h].s-du*v[h].w)*invUs;
+                out[h].t=lv*v[h].w+lt*(v[h].t-dv*v[h].w)*invVs;
             }
             count[lm]+=3;
         }
@@ -777,15 +915,18 @@ static void pillar(float x,float z,float h){
         glow(a+V(.28f*sx,0,0),1.7f,2.3f,0xff9d37);
     }
 }
-static V arc(float r,float t,float z){return V(r*C(t),5.8f+r*S(t),z);}
+static V arc(float r,float ca,float sa,float z){return V(r*ca,5.8f+r*sa,z);}
 static void arch(float z){
     const int steps[]={5,9,14,28};int slices=steps[choice[GEOM]];
     if((tune&LOD)&&fabs(z-eye.z)>19&&slices>9)slices=9;
+    float ca=1.0f,sa=0.0f;
     for(int i=0;i<slices;++i){
-        float a=i*pi/slices,b=(i+1)*pi/slices;
-        face(3,arc(5.9f,a,z-.44f),arc(5.9f,b,z-.44f),arc(4.52f,b,z-.44f),arc(4.52f,a,z-.44f));
-        face(4,arc(4.52f,a,z-.44f),arc(4.52f,b,z-.44f),arc(4.52f,b,z+.44f),arc(4.52f,a,z+.44f));
-        face(1,arc(4.75f,a,z-.47f),arc(4.75f,b,z-.47f),arc(4.5f,b,z-.47f),arc(4.5f,a,z-.47f));
+        float b=(float)(i+1)*pi/(float)slices;
+        float cb=C(b),sb=S(b);
+        face(3,arc(5.9f,ca,sa,z-.44f),arc(5.9f,cb,sb,z-.44f),arc(4.52f,cb,sb,z-.44f),arc(4.52f,ca,sa,z-.44f));
+        face(4,arc(4.52f,ca,sa,z-.44f),arc(4.52f,cb,sb,z-.44f),arc(4.52f,cb,sb,z+.44f),arc(4.52f,ca,sa,z+.44f));
+        face(1,arc(4.75f,ca,sa,z-.47f),arc(4.75f,cb,sb,z-.47f),arc(4.5f,cb,sb,z-.47f),arc(4.5f,ca,sa,z-.47f));
+        ca=cb;sa=sb;
     }
 }
 static void tower(float x,float z,float h,float w){
@@ -793,17 +934,31 @@ static void tower(float x,float z,float h,float w){
     slab(9,x,0,z,w,h,w,0xdca8ca);slab(1,x,h,z,w*1.15f,.65f,w*1.15f);
     slab(7,x,h+.65f,z,w*.75f,1.8f,w*.75f);
     int sides=((tune&LOD)&&camera(V(x,h,z)).z>33)?4:6;
+    V p(x,h+2.45f,z),top=p+V(0,w*3,0),view=eye-top;
+    int canCull=eye.y>=p.y;
+    float ca=1.0f,sa=0.0f;
     for(int i=0;i<sides;++i){
-        float a=sides==6?pi*i/3:pi*i/2,b=sides==6?pi*(i+1)/3:pi*(i+1)/2;
-        V p(x,h+2.45f,z),top=p+V(0,w*3,0);
-        face(1,top,top,p+V(w*C(a),0,w*S(a)),p+V(w*C(b),0,w*S(b)),i%2?0xffd086:0xbe789a);
+        float b=sides==6?pi*(float)(i+1)/3.0f:pi*(float)(i+1)/2.0f;
+        float cb=C(b),sb=S(b);
+        V v1=p+V(w*ca,0,w*sa),v2=p+V(w*cb,0,w*sb);
+        if(!canCull){
+            face(1,top,top,v1,v2,i%2?0xffd086:0xbe789a);
+        }else{
+            V e1=v2-top,e2=v1-top;
+            V nm(e1.y*e2.z-e1.z*e2.y,e1.z*e2.x-e1.x*e2.z,e1.x*e2.y-e1.y*e2.x);
+            if(nm.x*view.x+nm.y*view.y+nm.z*view.z>0.0f)
+                face(1,top,top,v1,v2,i%2?0xffd086:0xbe789a);
+        }
+        ca=cb;sa=sb;
     }
 }
-static V orbit(float a,float r,V ex,V ey,V o){return o+ex*(r*C(a))+ey*(r*S(a));}
+static V orbit(float ca,float sa,float r,V ex,V ey,V o){return o+ex*(r*ca)+ey*(r*sa);}
 static void starburst(V p,float size,unsigned col){
     if(mirror)return;
+    float uv=1.0f;
+    if(!city&&(tune&GLOW)){uv=0.78f;size*=uv;}
     V x=R*size,y=U*size;
-    face(26,p-x+y,p+x+y,p+x-y,p-x-y,col);
+    face(26,p-x+y,p+x+y,p+x-y,p-x-y,col,uv,uv,(1.0f-uv)*0.5f,(1.0f-uv)*0.5f);
 }
 static void engine(){
     V o(0,5.1f+.36f*S(clockT*12),32);
@@ -819,24 +974,32 @@ static void engine(){
             if(distance>13&&rings>16)rings=16;
             if(distance>28&&rings>8)rings=8;
         }
+        float ca=1.0f,sa=0.0f;
         for(int i=0;i<rings;++i){
-            float a=pi*i*2/rings,b=pi*(i+1)*2/rings;
-            V p=orbit(a,r,ex,ey,o),q=orbit(b,r,ex,ey,o);
+            float a=pi*(float)i*2.0f/(float)rings,b=pi*(float)(i+1)*2.0f/(float)rings;
+            float cb=C(b),sb=S(b);
+            V p=orbit(ca,sa,r,ex,ey,o),q=orbit(cb,sb,r,ex,ey,o);
             float spec=.5f+.5f*C(3*a+clockT*15+l*1.6f+angle);
             unsigned gold=(unsigned)(118+137*spec);
-            face(24,p,q,orbit(b,r-.22f,ex,ey,o),orbit(a,r-.22f,ex,ey,o),gold*65793u);
+            face(24,p,q,orbit(cb,sb,r-.22f,ex,ey,o),orbit(ca,sa,r-.22f,ex,ey,o),gold*65793u);
             if(i%(rings/4)==0&&spec>.6f)starburst(p+U*.025f,(spec-.6f)*3.6f,0xffecb4);
             V thick(-S(t)*S(tilt)*.14f,-C(tilt)*.14f,C(t)*S(tilt)*.14f);
             face(1,p,q,q+thick,p+thick,0xffbd6c);
             if(i%(rings/8)==0)glow(p,.36f+.32f*spec,.36f+.32f*spec,0xffc13c);
+            ca=cb;sa=sb;
         }
     }
+    V camEye(eye.x,mirror?-eye.y:eye.y,eye.z);
     for(int j=0;j<8;++j){
         float a=j*pi/4+clockT*8,b=a+pi/4;
         V p=o+V(C(a)*1.4f,0,S(a)*1.4f),q=o+V(C(b)*1.4f,0,S(b)*1.4f);
         for(int k=-1;k<=1;k+=2){
             V apex=o+V(0,k*2.68f,0);
-            face(10,apex,apex,p,q,j%2?0x7affff:0x4778ee);
+            V e1=k>0?q-apex:p-apex,e2=k>0?p-apex:q-apex;
+            V nm(e1.y*e2.z-e1.z*e2.y,e1.z*e2.x-e1.x*e2.z,e1.x*e2.y-e1.y*e2.x);
+            V view=camEye-apex;
+            if(nm.x*view.x+nm.y*view.y+nm.z*view.z>0.0f)
+                face(10,apex,apex,p,q,j%2?0x7affff:0x4778ee);
             if(!j){glow(apex,1.04f,1.04f,0x38ffff);starburst(apex,1.64f,0xc5ffff);}
         }
         glow(p,1.1f,1.1f,0x36faff);
@@ -864,6 +1027,26 @@ static void silk(float x,float z,float w,float h){
         a=c;b=d;
     }
 }
+static void worldFloorAndCanal(){
+    for(int i=0;i<18;++i){
+        float z=-14+i*4.0f;
+        if(extended?!inView(V(0,1,z+2),13):(z-eye.z)*F.z-eye.x*F.x+15<0)continue;
+        for(int j=-1;j<=1;j+=2){
+            float a=3.2f*j,b=11.8f*j;
+            face(3,V(a,.11f,z),V(b,.11f,z),V(b,.11f,z+4),V(a,.11f,z+4),0xd6b7b6,2,1);
+            face(1,V(a,.14f,z),V(a+.44f*j,.14f,z),V(a+.44f*j,.14f,z+4),V(a,.14f,z+4),0xffffff,1,3);
+            if(i<9){
+                slab(2,a,.18f,z,.37f,.81f,.37f);
+                slab(1,a,1,z,.41f,.19f,.41f);
+                slab(7,a,1.2f,z,.26f,.45f,.26f);
+                glow(V(a,1.56f,z-.3f),1.25f,1.35f,0xff9827);
+            }
+        }
+        float shift=clockT*2.0f;
+        face(5,V(-3.2f,0,z),V(3.2f,0,z),V(3.2f,0,z+4),V(-3.2f,0,z+4),0xc4faff,1,1,shift,clockT*3);
+        if(rich)face(13,V(-3.2f,.015f,z),V(3.2f,.015f,z),V(3.2f,.015f,z+4),V(-3.2f,.015f,z+4),0x79dfff,1.5f,1,3-shift*.61f,3-clockT*1.65f);
+    }
+}
 static void world(){
     int i,j;
     for(i=0;i<=5;++i){
@@ -884,6 +1067,11 @@ static void world(){
         if(!mirror||i==5)arch(z);
         if(i<5)face(4,V(-6,11,z),V(6,11,z),V(6,11,z+5),V(-6,11,z+5),0xc7bcff,2,1);
     }
+    int earlyOcc=!mirror&&(tune&OCC);
+    if(earlyOcc){
+        worldFloorAndCanal();
+        for(i=-5;i<=5;++i)if((i<-1||i>1)&&inView(V(i*4.8f,3.5f,12),4.5f))slab(9,i*4.8f,0,12,2.4f,7,1);
+    }
     for(i=0;i<11;++i){
         float z=15+i*4.0f;
         for(j=-1;j<=1;j+=2){
@@ -895,10 +1083,17 @@ static void world(){
             if(!mirror&&(extended||(z-eye.z)*F.z+(j*18-eye.x)*F.x+16>0))tower(j*(15.0f+(i*7)%8),z+2,7.0f+(i*13)%11,1.5f+(i%3)*.44f);
         }
     }
-    if(!mirror&&choice[GEOM])for(i=-7;i<=7;++i)tower(i*4.4f,57.0f+(i*i)%7,5.0f+(i*i*13)%14,1.6f);
+    if(!mirror&&choice[GEOM])for(i=-7;i<=7;++i){
+        float h=5.0f+(i*i*13)%14;
+        if(inView(V(i*4.4f,h*.5f+4,57.0f+(i*i)%7),h*.5f+8))
+            tower(i*4.4f,57.0f+(i*i)%7,h,1.6f);
+    }
     if(!mirror){
-        for(i=-4;i<=4;++i)if(i<-1||i>1)tower(i*4.9f,9.0f,10.0f+(i*i)%7,2.2f);
-        for(i=-5;i<=5;++i)if(i<-1||i>1)slab(9,i*4.8f,0,12,2.4f,7,1);
+        for(i=-4;i<=4;++i)if(i<-1||i>1){
+            float h=10.0f+(i*i)%7;
+            if(inView(V(i*4.9f,h*.5f+4,9.0f),h*.5f+8))tower(i*4.9f,9.0f,h,2.2f);
+        }
+        if(!earlyOcc)for(i=-5;i<=5;++i)if((i<-1||i>1)&&inView(V(i*4.8f,3.5f,12),4.5f))slab(9,i*4.8f,0,12,2.4f,7,1);
     }
     // Stone terraces below the towers. Keep the canal open down the centre.
     if(!mirror){
@@ -906,38 +1101,43 @@ static void world(){
             float z=5+i*8.0f;
             for(j=-1;j<=1;j+=2){
                 float x=j*11.72f;
+                if(!inView(V(j*21.36f,1.0f,z+4.0f),11.0f))continue;
                 wall(2,V(x,.05f,z),V(x,.05f,z+8),1.7f,0x808ac7,6,1);
                 wall(1,V(x,1.75f,z),V(x,1.75f,z+8),.25f,0xffbf94,4,1);
                 face(4,V(x,1.98f,z),V(j*31.0f,1.98f,z),V(j*31.0f,1.98f,z+8),V(x,1.98f,z+8),0x9c7c9c,5,2);
             }
         }
-        for(j=-1;j<=1;j+=2){
-            wall(9,V(j*31.0f,0,3),V(j*31.0f,0,61),7.5f,0xc594b3,8,1);
-            wall(1,V(j*31.0f,7.5f,3),V(j*31.0f,7.5f,61),.72f,0xffbf94,12,1);
+        if(earlyOcc){
+            // Subdivide boundary walls into 8 segments with continuous UVs so Hi-Z culls hidden spans.
+            for(j=-1;j<=1;j+=2){
+                for(int s=0;s<8;++s){
+                    float z0=3.0f+(float)s*(58.0f/8.0f),z1=3.0f+(float)(s+1)*(58.0f/8.0f);
+                    if(!inView(V(j*31.0f,4.1f,(z0+z1)*0.5f),6.0f))continue;
+                    face(9,V(j*31.0f,7.5f,z0),V(j*31.0f,7.5f,z1),V(j*31.0f,0,z1),V(j*31.0f,0,z0),0xc594b3,1.0f,1.0f,(float)s,0.0f);
+                    face(1,V(j*31.0f,8.22f,z0),V(j*31.0f,8.22f,z1),V(j*31.0f,7.5f,z1),V(j*31.0f,7.5f,z0),0xffbf94,1.5f,1.0f,(float)s*1.5f,0.0f);
+                }
+            }
+            for(int s=0;s<8;++s){
+                float x0=-32.0f+(float)s*8.0f,x1=-32.0f+(float)(s+1)*8.0f;
+                if(!inView(V((x0+x1)*0.5f,3.3f,58.0f),6.0f))continue;
+                face(9,V(x0,6.0f,58.0f),V(x1,6.0f,58.0f),V(x1,0,58.0f),V(x0,0,58.0f),0xbc90af,1.5f,1.0f,(float)s*1.5f,0.0f);
+                face(1,V(x0,6.6f,58.0f),V(x1,6.6f,58.0f),V(x1,6.0f,58.0f),V(x0,6.0f,58.0f),0xffd5a5,2.0f,1.0f,(float)s*2.0f,0.0f);
+            }
+        }else{
+            for(j=-1;j<=1;j+=2){
+                if(!inView(V(j*31.0f,4.1f,32.0f),30.0f))continue;
+                wall(9,V(j*31.0f,0,3),V(j*31.0f,0,61),7.5f,0xc594b3,8,1);
+                wall(1,V(j*31.0f,7.5f,3),V(j*31.0f,7.5f,61),.72f,0xffbf94,12,1);
+            }
+            if(inView(V(0,3.3f,58.0f),33.0f)){
+                wall(9,V(-32,0,58),V(32,0,58),6,0xbc90af,12,1);
+                wall(1,V(-32,6,58),V(32,6,58),.6f,0xffd5a5,16,1);
+            }
         }
-        wall(9,V(-32,0,58),V(32,0,58),6,0xbc90af,12,1);
-        wall(1,V(-32,6,58),V(32,6,58),.6f,0xffd5a5,16,1);
     }
     engine();
     if(mirror)return;
-    for(i=0;i<18;++i){
-        float z=-14+i*4.0f;
-        if(extended?!inView(V(0,1,z+2),13):(z-eye.z)*F.z-eye.x*F.x+15<0)continue;
-        for(j=-1;j<=1;j+=2){
-            float a=3.2f*j,b=11.8f*j;
-            face(3,V(a,.11f,z),V(b,.11f,z),V(b,.11f,z+4),V(a,.11f,z+4),0xd6b7b6,2,1);
-            face(1,V(a,.14f,z),V(a+.44f*j,.14f,z),V(a+.44f*j,.14f,z+4),V(a,.14f,z+4),0xffffff,1,3);
-            if(i<9){
-                slab(2,a,.18f,z,.37f,.81f,.37f);
-                slab(1,a,1,z,.41f,.19f,.41f);
-                slab(7,a,1.2f,z,.26f,.45f,.26f);
-                glow(V(a,1.56f,z-.3f),1.25f,1.35f,0xff9827);
-            }
-        }
-        float shift=clockT*2.0f;
-        face(5,V(-3.2f,0,z),V(3.2f,0,z),V(3.2f,0,z+4),V(-3.2f,0,z+4),0xc4faff,1,1,shift,clockT*3);
-        if(rich)face(13,V(-3.2f,.015f,z),V(3.2f,.015f,z),V(3.2f,.015f,z+4),V(-3.2f,.015f,z+4),0x79dfff,1.5f,1,3-shift*.61f,3-clockT*1.65f);
-    }
+    if(!earlyOcc)worldFloorAndCanal();
     int motes=112*atoi(value(PARTICLES))/100;
     if(rich)for(i=0;i<motes;++i){
         float phase=clockT*14+i*2.23f;
@@ -980,64 +1180,82 @@ static int page(int m,float x,float y,float w,float h,float s,float t,float u,fl
         vertexPointers[j]=&p;
     }
     trackMaterial(m==11?6:0,m,m);
-    tris+=2;return state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(m)].handle)&&submit(0,6);
+    tris+=2;return bindTex(pool[bankIndex(m)].handle)&&submit(0,6);
 }
 static int prepare(const Test *test,float time){
-    blockCount=culled=0;emission=1;clockT=time;rich=test->effects;if(city==4)jungleTravel();else if(city==3)diveCamera();else if(city==2)flyCamera();else if(city)cityTravel();else travel();tris=overflow=mirror=0;
-    memset(count,0,sizeof(count));
-    if((city<2||city==4)&&choice[REFLECT]){mirror=1;if(city==4)jungle();else if(city)metropolis();else if(choice[REFLECT]==2)world();else engine();mirror=0;}
+    initCos();
+    if(tune&OCC)clearOcc();else blockCount=culled=0;
+    emission=1;clockT=time;rich=test->effects;if(city==4)jungleTravel();else if(city==3)diveCamera();else if(city==2)flyCamera();else if(city)cityTravel();else travel();tris=overflow=mirror=0;
+    memset(count,0,sizeof(count));memset(realCount,0,sizeof(realCount));
     if(city==4)jungle();else if(city==2)skyway();else if(city==3)trench();else if(city)metropolis();else world();
+    memcpy(realCount,count,sizeof(realCount));
+    waterVisible=count[5]>0;
+    waterX0=(float)width;waterY0=(float)height;waterX1=0.0f;waterY1=0.0f;
+    for(int w=0;w<count[5];++w){
+        float wx=list[5][w].x,wy=list[5][w].y;
+        if(wx<waterX0)waterX0=wx;if(wx>waterX1)waterX1=wx;
+        if(wy<waterY0)waterY0=wy;if(wy>waterY1)waterY1=wy;
+    }
+    if((city<2||city==4)&&choice[REFLECT]){mirror=1;if(city==4)jungle();else if(city)metropolis();else if(choice[REFLECT]==2)world();else engine();mirror=0;}
     if(overflow)return error("Solstice batch capacity",0);
     return 1;
 }
-static int background(){
+static int background(const Test *c){
     if(!val(C3D_ERS_Z_MODE,(tune&LATE)?C3D_EZMODE_TESTON:C3D_EZMODE_OFF))return 0;
+    if(c->perspective&&!val(C3D_ERS_TMAP_PERSP_COR,0))return 0;
+    if(!val(C3D_ERS_TMAP_LIGHT,0))return 0;
     float offset=2.4f+angle/(2*pi);
     if(!page(0,0,0,640,480,offset,.31f-F.y*.44f,.26f,.48f,0xffffff))return 0;
     V sun(.39f,.3f,.88f);
     float sz=F.x*sun.x+F.y*sun.y+F.z*sun.z;
-    if((city==1||city==2)&&choice[DETAIL]){
-        // Celestial disc at infinity, drawn before opaque geometry.
-        V moon(.025f,.29f,.957f);
-        float front=F.x*moon.x+F.y*moon.y+F.z*moon.z;
-        if(front>.45f){
-            float x=320+382*(R.x*moon.x+R.y*moon.y+R.z*moon.z)/front;
-            float y=240-382*(U.x*moon.x+U.y*moon.y+U.z*moon.z)/front;
-            if(x>-120&&x<760&&y>-120&&y<600){
+    int needSun=(!city||city==4)&&sz>.4f;
+    int needMoon=(city==1||city==2)&&choice[DETAIL];
+    if(needMoon||needSun){
+        if(!val(C3D_ERS_TMAP_LIGHT,1))return 0;
+        if(needMoon){
+            // Celestial disc at infinity, drawn before opaque geometry.
+            V moon(.025f,.29f,.957f);
+            float front=F.x*moon.x+F.y*moon.y+F.z*moon.z;
+            if(front>.45f){
+                float x=320+382*(R.x*moon.x+R.y*moon.y+R.z*moon.z)/front;
+                float y=240-382*(U.x*moon.x+U.y*moon.y+U.z*moon.z)/front;
+                if(x>-120&&x<760&&y>-120&&y<600){
+                    if(!val(C3D_ERS_ALPHA_DST,1))return 0;
+                    if(!page(6,x-167,y-167,334,334,0,0,1,1,0xff3521))return 0;
+                    if(!page(14,x-77,y-77,154,154,0,0,1,1,0xffb452))return 0;
+                    if(!val(C3D_ERS_ALPHA_DST,0))return 0;
+                }
+            }
+        }
+        if(needSun){
+            float sx=320+382*(R.x*sun.x+R.y*sun.y+R.z*sun.z)/sz;
+            float sy=240-382*(U.x*sun.x+U.y*sun.y+U.z*sun.z)/sz;
+            if(sx>-200&&sx<840&&sy>-200&&sy<680){
                 if(!val(C3D_ERS_ALPHA_DST,1))return 0;
-                if(!page(6,x-167,y-167,334,334,0,0,1,1,0xff3521))return 0;
-                if(!page(14,x-77,y-77,154,154,0,0,1,1,0xffb452))return 0;
+                if(!page(6,sx-184,sy-184,368,368,0,0,1,1,0xffb441))return 0;
+                if(tune&SUN){
+                    if(!page(27,sx-68,sy-68,136,136,0,0,1,1,0xffffff))return 0;
+                }else for(int b=0;b<5;++b)if(!page(6,sx-68,sy-68,136,136,0,0,1,1,0xffffac))return 0;
                 if(!val(C3D_ERS_ALPHA_DST,0))return 0;
             }
         }
-    }
-    if((!city||city==4)&&sz>.4f){
-        float sx=320+382*(R.x*sun.x+R.y*sun.y+R.z*sun.z)/sz;
-        float sy=240-382*(U.x*sun.x+U.y*sun.y+U.z*sun.z)/sz;
-        if(sx>-200&&sx<840&&sy>-200&&sy<680){
-            if(!val(C3D_ERS_ALPHA_DST,1))return 0;
-            if(!page(6,sx-184,sy-184,368,368,0,0,1,1,0xffb441))return 0;
-            if(tune&SUN){
-                if(!page(27,sx-68,sy-68,136,136,0,0,1,1,0xffffff))return 0;
-            }else for(int b=0;b<5;++b)if(!page(6,sx-68,sy-68,136,136,0,0,1,1,0xffffac))return 0;
-            if(!val(C3D_ERS_ALPHA_DST,0))return 0;
-        }
-    }
+    }else if(!val(C3D_ERS_TMAP_LIGHT,1))return 0;
+    if(c->perspective&&!val(C3D_ERS_TMAP_PERSP_COR,c->perspective))return 0;
     return 1;
 }
 // Stable near-to-far bins preserve batching and leave blended layers alone.
 static int sorted[4096];
-static void frontOrder(int m,int n){
+static void frontOrder(int m,int n,int start=0){
     int sizes[16]={0},bin[4096],j;
     for(j=0;j<n;j+=3){
-        C3D_VTCF *p=list[m]+j;
+        C3D_VTCF *p=list[m]+start+j;
         int b=(int)((p[0].w+p[1].w+p[2].w)*50);
         bin[j/3]=b>15?0:15-b;
         sizes[bin[j/3]]++;
     }
     int sum=0;
     for(j=0;j<16;j++){int v=sizes[j];sizes[j]=sum;sum+=v;}
-    for(j=0;j<n;j+=3)sorted[sizes[bin[j/3]]++]=j;
+    for(j=0;j<n;j+=3)sorted[sizes[bin[j/3]]++]=start+j;
 }
 // Never lock a surface while a CIF render is active. Close the pass,
 // wait on the backbuffer, then reopen the same context with state intact.
@@ -1057,9 +1275,10 @@ static int finishPass(int index){
     }
     return 1;
 }
-static int render(const Test *,float time){
+static int render(const Test *c,float time){
+    boundTex=pool[slot].handle;
     if(!(tune&LATE)){
-        if(!background())return 0;
+        if(!background(c))return 0;
         if(!finishPass(4))return 0;
     }
     if(!val(C3D_ERS_LOD_BIAS_LEVEL,choice[BIAS]))return 0;
@@ -1067,64 +1286,113 @@ static int render(const Test *,float time){
     if(!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON_WRITEZ))return 0;
     C3D_COLOR haze;if(city==4){SET_CIF_COLOR(haze,135,185,139,0);}else if(city==3){SET_CIF_COLOR(haze,3,60,96,0);}else if(city==2){SET_CIF_COLOR(haze,174,75,127,0);}else if(city){SET_CIF_COLOR(haze,61,48,125,0);}else{SET_CIF_COLOR(haze,199,102,113,0);}
     if(!state(C3D_ERS_FG_CLR,&haze)||!val(C3D_ERS_FOG_EN,choice[FOG]))return 0;
-    static const int order[]={1,2,3,4,7,8,9,10,11,24,27,5,13,6,26};
+    // Draw baked pillars (11) beside stone columns (2) and distant walls/towers (9) last among opaque solids.
+    static const int order[]={3,2,11,7,1,4,8,10,9,24,27,5,13,6,26};
+    int flatSprites=0;
     for(int i=0;i<15;++i){
-        int m=order[i],n=count[m];
+        int m=order[i];
+        int n=(i<11)?realCount[m]:count[m];
         if(city==4&&(m==24||m==5)){
             int leaves=m==24;
             if(!val(C3D_ERS_TMAP_TEXOP,leaves?1:0)||!val(C3D_ERS_TMAP_FILTER,leaves?(choice[MIPS]?3:0):(choice[MIPS]?5:2)))return 0;
         }
         if(m==5){
+            // Draw reflected geometry after real opaque solids so hidden reflection pixels are Z-rejected.
+            int hasMirror=0,mi;
+            for(mi=0;mi<11;++mi)if(count[order[mi]]>realCount[order[mi]]){hasMirror=1;break;}
+            if(hasMirror){
+                for(mi=0;mi<11;++mi){
+                    int mm=order[mi],start=realCount[mm],mn=count[mm]-start;
+                    if(city==4&&mm==24&&(!val(C3D_ERS_TMAP_TEXOP,1)||!val(C3D_ERS_TMAP_FILTER,choice[MIPS]?3:0)))return 0;
+                    if(!mn)continue;
+                    int mtex=mm==11?28:mm==27?23:mm;
+                    trackMaterial(1,mm,mtex);
+                    if(!bindTex(pool[bankIndex(mtex)].handle))return 0;
+                    int msort=(tune&FRONT)!=0;
+                    if(msort)frontOrder(mm,mn,start);
+                    for(int mj=0;mj<mn;mj+=192){
+                        int mbatch=mn-mj>192?192:mn-mj;
+                        if(msort){
+                            for(int mt=0;mt<mbatch;mt+=3){
+                                C3D_VTCF *src=list[mm]+sorted[(mj+mt)/3];
+                                vertexPointers[mt]=src;vertexPointers[mt+1]=src+1;vertexPointers[mt+2]=src+2;
+                            }
+                        }else for(int ma=0;ma<mbatch;++ma)vertexPointers[ma]=list[mm]+start+mj+ma;
+                        if(!submit(0,mbatch))return 0;
+                    }
+                    tris+=mn/3;
+                }
+                if(city==4&&(!val(C3D_ERS_TMAP_TEXOP,0)||!val(C3D_ERS_TMAP_FILTER,choice[MIPS]?5:2)))return 0;
+            }
             if(!finishPass(5))return 0;
             if(!val(C3D_ERS_LOD_BIAS_LEVEL,0))return 0;
             if(tune&LATE){
-                if(!val(C3D_ERS_FOG_EN,0)||!background())return 0;
+                if(!val(C3D_ERS_FOG_EN,0)||!background(c))return 0;
                 if(!finishPass(4))return 0;
             }
     // Reuse the clipped vertices so the second pass hits identical depth samples.
     // With both color blend factors, half grey is neutral.
     if(!val(C3D_ERS_FOG_EN,0)||!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON)||
-       !val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_EQUAL)||!val(C3D_ERS_ALPHA_SRC,2)||!val(C3D_ERS_ALPHA_DST,2))return 0;
+       !val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_EQUAL)||!val(C3D_ERS_ALPHA_SRC,2)||!val(C3D_ERS_ALPHA_DST,2)||
+       !val(C3D_ERS_TMAP_LIGHT,0)||!val(C3D_ERS_SHADE_MODE,C3D_ESH_SOLID))return 0;
     static const int layers[][3]={{3,12,4},{9,12,3},{8,14,5},{2,14,3},{23,13,1},{15,15,1},{16,16,1},{17,17,1},{18,18,1},{19,19,1},{20,20,1},{21,21,1},{22,22,1}};
     // Reuse the pillar detail pass for the baked subset, too.
     for(int pass=0;pass<13+((tune&BAKE)?1:0);pass++){
         int k=pass==13?3:pass;
         int base=pass==13?11:layers[k][0],layer=layers[k][1],scale=layers[k][2];
+        if(!count[base])continue;
         if(k<4&&(!choice[DETAIL]||(city==4?k==2:city&&k!=1)))continue;
         if(k>=4){if(!lightCount)continue;int which=(k-4)%lightCount;layer=which?14+which:13;}
         trackMaterial(k<4?2:3,base,layer);
-        if(!state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(layer)].handle))return 0;
-        for(int first=0;first<count[base];first+=192){
-            int n=count[base]-first;if(n>192)n=192;
-            int used=0;
-            for(int j=0;j<n;j+=3){
-                C3D_VTCF *p=list[base]+first+j;
-                // Keep detail through the transition to its low-frequency mip levels.
-                float cut=extended?.018f:.045f;
-                if(k<4 && p[0].w<cut && p[1].w<cut && p[2].w<cut)continue;
-                for(int h=0;h<3;h++){
-                    C3D_VTCF &v=vertices[used];v=p[h];
-                    v.s*=scale;v.t*=scale;
-                    v.r=v.g=v.b=v.a=255;
-                    vertexPointers[used++]=&v;
-                }
+        if(k>=4){
+            if(!bindTex(pool[bankIndex(layer)].handle))return 0;
+            for(int first=0;first<count[base];first+=192){
+                int ln=count[base]-first;if(ln>192)ln=192;
+                for(int j=0;j<ln;++j)vertexPointers[j]=list[base]+first+j;
+                if(!submit(0,ln))return 0;
+                tris+=ln/3;
             }
-            if(used&&!submit(0,used))return 0;
-            tris+=used/3;
+        }else{
+            int bound=0;
+            for(int first=0;first<count[base];first+=192){
+                int ln=count[base]-first;if(ln>192)ln=192;
+                int used=0;
+                for(int j=0;j<ln;j+=3){
+                    C3D_VTCF *p=list[base]+first+j;
+                    // Keep detail through the transition to its low-frequency mip levels.
+                    float cut=extended?.018f:.045f;
+                    if(p[0].w<cut && p[1].w<cut && p[2].w<cut)continue;
+                    for(int h=0;h<3;h++){
+                        C3D_VTCF &v=vertices[used];v=p[h];
+                        v.s*=scale;v.t*=scale;
+                        vertexPointers[used++]=&v;
+                    }
+                }
+                if(used){
+                    if(!bound){bound=1;if(!bindTex(pool[bankIndex(layer)].handle))return 0;}
+                    if(!submit(0,used))return 0;
+                }
+                tris+=used/3;
+            }
         }
     }
-    if(!val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_LEQUAL)||!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON_WRITEZ))return 0;
+    if(!val(C3D_ERS_TMAP_LIGHT,1)||!val(C3D_ERS_SHADE_MODE,C3D_ESH_SMOOTH)||
+       !val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_LEQUAL)||!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON_WRITEZ))return 0;
         }
         if(m==5&&!finishPass(6))return 0;
         if(m==5&&(!val(C3D_ERS_FOG_EN,0)||!val(C3D_ERS_ALPHA_SRC,4)||!val(C3D_ERS_ALPHA_DST,5)))return 0;
         if(m==13&&(!val(C3D_ERS_ALPHA_DST,1)||!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON)))return 0;
         if(m==6&&!val(C3D_ERS_ALPHA_SRC,1))return 0;
+        if(m==6&&!city&&(count[6]||count[26])){
+            flatSprites=1;
+            if((c->perspective&&!val(C3D_ERS_TMAP_PERSP_COR,0))||!val(C3D_ERS_SHADE_MODE,C3D_ESH_FLAT))return 0;
+        }
         if(!n)continue;
         int texture=m==11?28:m==13?25:m==27?23:m;
         trackMaterial(m==5?4:(m==13||m==6||m==26)?5:1,m,texture);
-        if(!state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(texture)].handle))return 0;
+        if(!bindTex(pool[bankIndex(texture)].handle))return 0;
         int sort=(tune&FRONT)&&i<11;
-        if(sort)frontOrder(m,n);
+        if(sort)frontOrder(m,n,0);
         for(int j=0;j<n;j+=192){
             int batch=n-j>192?192:n-j;
             if(sort){
@@ -1137,17 +1405,22 @@ static int render(const Test *,float time){
         }
         tris+=n/3;
     }
+    if(flatSprites){
+        if((c->perspective&&!val(C3D_ERS_TMAP_PERSP_COR,c->perspective))||!val(C3D_ERS_SHADE_MODE,C3D_ESH_SMOOTH))return 0;
+    }
     if(!finishPass(7))return 0;
     float title=clamp((.145f-time)*21)+clamp((time-.93f)*22);
     if(title>0){
         unsigned l=(unsigned)(title*255);
-        if(!val(C3D_ERS_Z_MODE,C3D_EZMODE_OFF)||!val(C3D_ERS_ALPHA_SRC,0)||!val(C3D_ERS_ALPHA_DST,5))return 0;
+        if(!val(C3D_ERS_Z_MODE,C3D_EZMODE_OFF)||!val(C3D_ERS_TMAP_EN,0)||!val(C3D_ERS_ALPHA_SRC,0)||!val(C3D_ERS_ALPHA_DST,5))return 0;
         quad(vertices,0,130*height/480.f,(float)width,(float)height,1,0,255,1,1);
         for(int ii=0;ii<6;++ii){vertices[ii].a=vertices[ii].t*title*244;vertexPointers[ii]=vertices+ii;}
         trackMaterial(6,-1,-1);
-        if(!submit(0,6)||!val(C3D_ERS_ALPHA_SRC,1)||!val(C3D_ERS_ALPHA_DST,1))return 0;
+        if(!submit(0,6)||!val(C3D_ERS_TMAP_EN,1)||!val(C3D_ERS_ALPHA_SRC,1)||!val(C3D_ERS_ALPHA_DST,1))return 0;
+        if(c->perspective&&!val(C3D_ERS_TMAP_PERSP_COR,0))return 0;
         tris+=2;
         if(!page(11,115,237,410,234,0,0,1,1,l*65793))return 0;
+        if(c->perspective&&!val(C3D_ERS_TMAP_PERSP_COR,c->perspective))return 0;
     }
     return 1;
 }
@@ -1427,6 +1700,7 @@ static int runCase(const Test *c)
         if((limit&&estimate>limit)||(dev.info.u32TotalRAM&&required()>dev.info.u32TotalRAM)){
             r=error("memory budget exceeded",required());goto done;
         }
+        zVerified=0;
         if(!bindTarget()||!depthClear(1)){r=0;goto done;}
         if(tune&CLEARZ){
             DDBLTFX fx;memset(&fx,0,sizeof(fx));fx.dwSize=sizeof(fx);fx.dwFillDepth=65535;

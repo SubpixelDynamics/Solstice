@@ -67,8 +67,9 @@ static void plan(){
     int cap=choice[TEXCAP]==4?(i<5||i==11?256:i==6||i==26?64:128):atoi(value(TEXCAP));
     if(tune&TEX){
         // Keep the title full size. Use larger maps for close masonry.
+        // Cap diffuse lightmaps and glow sprites to 64 to fit the 4 KB texture cache.
         int target=i==11?512:(i==1||i==2||i==3||i==4||i==5||i==8||i==0)?256:
-                   (i==6||i==26)?64:128;
+                   (i==6||i==26||i==13||(i>=15&&i<=22))?64:128;
         if(cap>target)cap=target;
     }
     int size=dims[i]=cap<original[i]?cap:original[i],bytes=0;
