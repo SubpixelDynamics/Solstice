@@ -5,7 +5,14 @@
 #include "../src/probe.cpp"
 #undef main
 namespace Vault {
-#ifdef FULL_DEPTH
+// QUARTER_DEPTH emulates the setup grid using integer edge tests.
+// Keep this independent of the compiler's floating-point scan conversion.
+#ifdef QUARTER_DEPTH
+static int included(int edge,int nx,int ny){
+    return edge>0||(!edge&&(nx>0||(!nx&&ny>0)));
+}
+#endif
+#if defined(FULL_DEPTH) || defined(QUARTER_DEPTH)
 enum { sampleStep=1 };
 #else
 enum { sampleStep=4 };
@@ -30,6 +37,24 @@ static void raster(int audit=0){
                 }
                 if(m==6)omittedFX++;else omittedStatic++;
             }
+#ifdef QUARTER_DEPTH
+            int qx[3],qy[3];
+            for(int j=0;j<3;j++){
+                qx[j]=int(v[j].x*4+.5f);qy[j]=int(v[j].y*4+.5f);
+            }
+            int a=qx[1]-qx[0],b=qy[1]-qy[0],c=qx[2]-qx[0],d=qy[2]-qy[0];
+            int det=a*d-b*c;
+            if(!det)continue;
+            int sign=det>0?1:-1,area=det*sign;
+            int l=min(qx[0],min(qx[1],qx[2]))/4,r=max(qx[0],max(qx[1],qx[2]))/4;
+            int t=min(qy[0],min(qy[1],qy[2]))/4,bot=max(qy[0],max(qy[1],qy[2]))/4;
+            for(y=max(0,t);y<=bot&&y<sampleH;y++)for(x=max(0,l);x<=r&&x<sampleW;x++){
+                int dx=4*x+2-qx[0],dy=4*y+2-qy[0];
+                int e1=sign*(dx*d-dy*c),e2=sign*(a*dy-b*dx);
+                if(included(e1,sign*d,-sign*c)&&included(e2,-sign*b,sign*a)&&
+                   included(area-e1-e2,sign*(b-d),sign*(c-a))){
+                    float u=float(e1)/area,w=float(e2)/area;
+#else
             float a=v[1].x-v[0].x,b=v[1].y-v[0].y,c=v[2].x-v[0].x,d=v[2].y-v[0].y;
             float det=a*d-b*c;if(fabs(det)<.01)continue;
             int l=int(min(v[0].x,min(v[1].x,v[2].x))/sampleStep),r=int(max(v[0].x,max(v[1].x,v[2].x))/sampleStep);
@@ -38,6 +63,7 @@ static void raster(int audit=0){
                 float dx=sampleStep*(x+.5f)-v[0].x,dy=sampleStep*(y+.5f)-v[0].y;
                 float u=(dx*d-dy*c)/det,w=(dy*a-dx*b)/det;
                 if(u>=0&&w>=0&&u+w<=1){
+#endif
                     float z=v[0].z+u*(v[1].z-v[0].z)+w*(v[2].z-v[0].z);
                     if(audit){
                         if(z<=depth[y][x]+2){
@@ -62,6 +88,11 @@ static int checkRoute(){
     for(renderer=3;renderer<=4;renderer++)for(extended=0;extended<=1;extended++){
         plan();int total=0,saved=0;omittedStatic=omittedFX=0;
         for(int k=0;k<710;k++){
+#ifdef SEAM_TEST
+            // Regressions observed in the center-only compiler's CIF output.
+            // The short flight starts at route index 630.
+            if(k!=18&&k!=422&&k!=554&&k!=696)continue;
+#endif
             float time=k<630?k/629.f:k<702?(k-630)/71.f:(k-702+.4f)/8;
             frameIndex=k;diagnostic=LIVE;
             if(!prepare(cases,time))return 3;
@@ -100,6 +131,10 @@ static int checkRoute(){
         printf("renderer=%d extended=%d base_triangles=%d hidden=%d depth mismatches=%d\n",renderer,extended,total,saved,different);
     }
     if(different)return 9;
+#ifdef SEAM_TEST
+    printf("Quarter-pixel seam checks passed at indices 18, 422, 554, 696.\n");
+    return 0;
+#endif
     if(!QueryPerformanceFrequency(&frequency))return 20;
     useTSC=testCycles();
     for(renderer=3;renderer<=4;renderer++)for(extended=0;extended<=1;extended++){
