@@ -120,7 +120,7 @@ static void configure(Test *c){
  c->format=choice[FORMAT]?20:4;c->size=512;c->mips=choice[MIPS];c->filter=c->mips?5:2;
  c->perspective=choice[PERSP];c->residents=27*(choice[COPIES]+1);
  if(tune&(SUN|BAKE))c->residents=(tune&BAKE)?29:28;
- c->blit=(tune&BLIT)!=0;
+ c->blit=presentation>=0?presentation:(tune&BLIT)!=0;
  if(choice[LOOP])repeats=choice[LOOP]==1?3:10;
  note("BENCH preset=%s frames=%d repeats=%d estimate=%u nominal_with_buffers_and_books=%u",value(PRESET),frames,repeats,estimate,required());
  for(int i=0;i<ROWS;i++)note("OPTION %s %s",menu[i].flag,value(i));

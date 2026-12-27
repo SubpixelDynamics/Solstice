@@ -45,7 +45,8 @@ for arg in ['--renderer','--renderer fake','--renderer single --scene deep','--r
 for name in ['accelerated','showcase']:
  assert plan('--renderer '+name)[4]<4194304
 assert plan('--diag replay --frames 72 --renderer accelerated')==plan('--renderer accelerated')
-for invalid in ['--batch 49','--target 50','--zclear','--zclear invalid','--diag prepare --capture','--diag replay','--diag nopvs','--renderer accelerated --diag replay --frames 73','--diag live --renderer hybrid']:
+assert plan('--tracebind --renderer accelerated --present blit')==plan('--renderer accelerated')
+for invalid in ['--present','--present skip','--present flip --opt blit','--tracebind --diag prepare','--batch 49','--target 50','--zclear','--zclear invalid','--diag prepare --capture','--diag replay','--diag nopvs','--renderer accelerated --diag replay --frames 73','--diag live --renderer hybrid']:
  run('--plan '+invalid,2)
-print('PASS',count,'settings, 39 rejection cases')
+print('PASS',count,'settings, 43 rejection cases')
 

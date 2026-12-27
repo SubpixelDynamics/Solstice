@@ -229,15 +229,29 @@ static int lockSurface(LPDIRECTDRAWSURFACE s,DDSURFACEDESC *d)
     if(!d->lpSurface || d->lPitch<=0 || (d->lPitch&1)){s->lpVtbl->Unlock(s,NULL);return error("invalid lock address/pitch",d->lPitch);}return 1;
 }
 static int unlockSurface(LPDIRECTDRAWSURFACE s) {DD(s->lpVtbl->Unlock(s,NULL));return 1;}
+static int traceBind,presentation=-1;
+struct BindSample {double query,lock,unlock,state;HRESULT status;};
+static BindSample bindSamples[10000];
 static int bindTarget(void)
 {
     DDSURFACEDESC d;C3D_RECT r;
+    BindSample *sample=traceBind&&recording?bindSamples+(recording-stageRows):NULL;
+    double tick=0;
+    if(sample){
+        double begin=nowMS();
+        sample->status=dev.front->lpVtbl->GetFlipStatus(dev.front,DDGFS_ISFLIPDONE);
+        tick=nowMS();sample->query=tick-begin;
+    }
     if(!lockSurface(dev.back,&d))return 0;
+    if(sample){double end=nowMS();sample->lock=end-tick;tick=end;}
     dev.pitch=(unsigned)d.lPitch/2;dev.drawPtr=d.lpSurface;
     if(!unlockSurface(dev.back))return 0;
+    if(sample){double end=nowMS();sample->unlock=end-tick;tick=end;}
     if(dev.pitch<(unsigned)width || (d.lPitch&15))return error("draw pitch alignment",d.lPitch);
     r.left=r.top=0;r.right=width;r.bottom=height;
-    return state(C3D_ERS_SURF_DRAW_PTR,&dev.drawPtr)&&val(C3D_ERS_SURF_DRAW_PITCH,dev.pitch)&&val(C3D_ERS_SURF_DRAW_PF,dev.displayFormat)&&state(C3D_ERS_SURF_VPORT,&r);
+    int ok=state(C3D_ERS_SURF_DRAW_PTR,&dev.drawPtr)&&val(C3D_ERS_SURF_DRAW_PITCH,dev.pitch)&&val(C3D_ERS_SURF_DRAW_PF,dev.displayFormat)&&state(C3D_ERS_SURF_VPORT,&r);
+    if(sample)sample->state=nowMS()-tick;
+    return ok;
 }
 static int useFill,syncZClear;
 static int cpuClears,lockedClears,asyncClears;
@@ -719,6 +733,22 @@ static void project(C3D_VTCF &v,V p,float w,const Point &q){
 #include "route.h"
 static float emission=1;
 static int fastFaces,fallbackFaces;
+static inline void expandQuad(int m,C3D_VTCF *projFast){
+    float eps=.45f*(width*height/307200.0f);
+    int mask=0;
+    for(int h=2;h<4;++h){
+        float area=(projFast[h-1].x-projFast[0].x)*(projFast[h].y-projFast[0].y)-(projFast[h-1].y-projFast[0].y)*(projFast[h].x-projFast[0].x);
+        if(area<=-eps||area>=eps)mask|=1<<(h-2);
+    }
+    // Expand the projected quad in place, after both area tests.
+    if(mask==3){
+        projFast[5]=projFast[3];projFast[4]=projFast[2];projFast[3]=projFast[0];
+        count[m]+=6;
+    }else if(mask){
+        if(mask==2){projFast[1]=projFast[2];projFast[2]=projFast[3];}
+        count[m]+=3;
+    }
+}
 static int emitCachedFace(const Surface &f){
     if(cpu)cpuPart(CPU_CACHE);
     const Cached *cv0=cachedIndex(f.index[0]),*cv1=cachedIndex(f.index[1]);
@@ -780,20 +810,7 @@ static int emitCachedFace(const Surface &f){
     if(occluded(projFast,4)){if(cpu)cpuPart(0);fastFaces++;return 1;}
 #endif
     if((tune&OCC)&&hidden(projFast,4,m)){if(cpu)cpuPart(0);fastFaces++;return 1;}
-    float eps=.45f*(width*height/307200.0f);
-    int mask=0;
-    for(h=2;h<4;++h){
-        float area=(projFast[h-1].x-projFast[0].x)*(projFast[h].y-projFast[0].y)-(projFast[h-1].y-projFast[0].y)*(projFast[h].x-projFast[0].x);
-        if(area<=-eps||area>=eps)mask|=1<<(h-2);
-    }
-    // Expand the projected quad in place, after both area tests.
-    if(mask==3){
-        projFast[5]=projFast[3];projFast[4]=projFast[2];projFast[3]=projFast[0];
-        count[m]+=6;
-    }else if(mask){
-        if(mask==2){projFast[1]=projFast[2];projFast[2]=projFast[3];}
-        count[m]+=3;
-    }
+    expandQuad(m,projFast);
     if(cpu)cpuPart(0);
     fastFaces++;
     return 1;
@@ -857,6 +874,8 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     int intact=1;
     if(clipOr){
         for(int s=0;s<5;++s){
+            // Once clipped, recheck generated vertices for roundoff at corners.
+            if(intact&&!(clipOr&(1<<s)))continue;
             float distances[16];int inside=0;
             for(i=0;i<n;++i){distances[i]=plane(q[i].p,s);if(distances[i]>=0)inside++;}
             if(!inside)return;if(inside==n)continue;
@@ -899,20 +918,24 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     if((tune&BAKE)&&lm==19&&us==1&&vs==1&&du==0&&dv==0){m=11;lm=0;}
     if(count[m]+3*(n-2)>12288){overflow=1;return;}
     if(lm&&count[lm]+3*(n-2)>12288){overflow=1;return;}
-    C3D_VTCF proj[16];
+    C3D_VTCF scratch[16];
+    int direct=advanced()&&n==4&&!lm;
+    C3D_VTCF *proj=direct?list[m]+count[m]:scratch;
     if(cpu){
         cpuPart(3);
         for(int h=0;h<n;h++)project(proj[h],q[h].p,1/q[h].p.z,q[h]);
         cpuPart(4);
     }
+    float red=((col>>16)&255)*(mirror?.47f:1.0f),green=((col>>8)&255)*(mirror?.65f:1.0f),blue=(col&255)*(mirror?.81f:1.0f);
+    int lit=!city&&m!=6&&m!=7&&m!=10&&m!=5&&m!=13&&m!=26&&m!=24&&m!=27;
     float cachedZ0=-1e30f,cachedZ1=-1e30f,cachedS0=0.0f,cachedS1=0.0f;
     float invUs=lm?1.0f/us:0.0f,invVs=lm?1.0f/vs:0.0f;
     for(i=0;i<n;++i){
         C3D_VTCF &v=proj[i];V p=q[i].p;float w=1.0f/p.z;
         if(!cpu)project(v,p,w,q[i]);
         float fade=.74f*clamp((p.z-12.0f)*(1.0f/55.0f));
-        v.r=((col>>16)&255)*(mirror?.47f:1.0f);v.g=((col>>8)&255)*(mirror?.65f:1.0f);v.b=(col&255)*(mirror?.81f:1.0f);
-        if(!city&&m!=6&&m!=7&&m!=10&&m!=5&&m!=13&&m!=26&&m!=24&&m!=27){
+        v.r=red;v.g=green;v.b=blue;
+        if(lit){
             float shade;
             if(batchFace&&q==tmp[0]&&n==4&&intact){
                 shade=transformed[batchFace->index[i]].shade;
@@ -950,6 +973,7 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     if(occluded(proj,n))return;
 #endif
     if((tune&OCC)&&hidden(proj,n,m))return;
+    if(direct){expandQuad(m,proj);return;}
     for(i=2;i<n;++i){
         float area=(proj[i-1].x-proj[0].x)*(proj[i].y-proj[0].y)-(proj[i-1].y-proj[0].y)*(proj[i].x-proj[0].x);
         float epsilon=advanced()?.45f*(width*height/307200.f):.45f;
@@ -1677,6 +1701,16 @@ static int diagnosticVertices(const Test *c,int capture)
 }
 
 #include "stats.h"
+static int writeBind(int trial,int framesDone){
+    char path[MAX_PATH];sprintf(path,"%s\\BIND.CSV",runDir);
+    FILE *f=fopen(path,trial==1?"w":"a");if(!f)return error("bind log open",errno);
+    if(trial==1)fprintf(f,"trial,frame,flip_status,query_ms,lock_ms,unlock_ms,state_ms\n");
+    for(int i=0;i<framesDone;i++){
+        BindSample &s=bindSamples[i];
+        fprintf(f,"%d,%d,%08lX,%.6f,%.6f,%.6f,%.6f\n",trial,i,(unsigned long)s.status,s.query,s.lock,s.unlock,s.state);
+    }
+    durable(f);int ok=!ferror(f);return fclose(f)==0&&ok;
+}
 static int writeStages(int trial,int framesDone){
     char path[MAX_PATH];sprintf(path,"%s\\PROFILE.CSV",runDir);
     FILE *f=fopen(path,trial==1?"w":"a");if(!f)return error("profile open",errno);
@@ -1795,7 +1829,7 @@ static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *statu
             note("WORKLOAD phase=%d hash=%08X",frame,hashPixels(&shot));
             int saved=savePPM(&shot,c->motion?frame:-1);
             if(!unlockSurface(dev.back)||!saved)goto fail;
-            if(!present(0))goto fail;
+            if(!present(c->blit))goto fail;
             if(holdMS){DWORD tick=GetTickCount();while(pump()&&GetTickCount()-tick<(DWORD)holdMS)Sleep(10);}
             continue;
         }
@@ -1807,6 +1841,7 @@ static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *statu
     if(trial>0&&c->scene==2)note("ZCLEAR trial=%d cpu=%d lock=%d async=%d",trial,cpuClears,lockedClears,asyncClears);
     if(profiling&&trial>0){
         if(!writeDiag(trial,t.frames))return error("diagnostic write",errno);
+        if(traceBind&&!writeBind(trial,t.frames))return error("bind log write",errno);
         if(!writeStages(trial,t.frames))return error("profile write",errno);
         double inside=0;
         for(int j=0;j<t.frames;j++)inside+=Vault::spans[j];
@@ -2045,6 +2080,8 @@ static void usage(void){
     puts("--renderer original single hybrid accelerated showcase");
     puts("--batch 48 192 768 1536");
     puts("--profile");
+    puts("--tracebind");
+    puts("--present flip blit");
     puts("--diag off sync material cpu prepare flat opaque noz nopvs live tl mesh earlysky");
     puts("--target 20 30");
     puts("--zclear async lock");
@@ -2086,6 +2123,14 @@ int main(int argc,char **argv)
             if(!diagNames[diagnostic])return 2;
             continue;
         }
+        if(!strcmp(argv[i],"--present")){
+            if(++i==argc)return 2;
+            if(!stricmp(argv[i],"flip"))presentation=0;
+            else if(!stricmp(argv[i],"blit"))presentation=1;
+            else return 2;
+            continue;
+        }
+        if(!strcmp(argv[i],"--tracebind")){traceBind=profiling=1;continue;}
         if(!strcmp(argv[i],"--profile")){profiling=1;continue;}
         if(!strcmp(argv[i],"--opt")){if(++i==argc||!setTune(argv[i]))return 2;continue;}
         if(!strcmp(argv[i],"--range")){
@@ -2118,7 +2163,8 @@ int main(int argc,char **argv)
         if(!strcmp(argv[i],"--repeats")){out=&repeats;lo=1;hi=20;}
         if(!out || i+1==argc || !parseNumber(argv[++i],lo,hi,out)){fputs("Invalid option/value. Use --help.\n",stderr);return 2;}
     }
-    if(frames<30)return 2;
+    if(presentation>=0&&(tune&BLIT))return 2;
+    if(frames<30||(traceBind&&diagnostic==PREP_ONLY))return 2;
     if(!batchSize)batchSize=advanced()?768:192;
     if((diagnostic==REPLAY&&frames!=72)||(diagnostic==PREP_ONLY&&captureAll)||(diagnostic&&adaptive))return 2;
     if((diagnostic==NO_PVS||diagnostic==LIVE||diagnostic==EARLY_SKY||diagnostic==REPLAY)&&!advanced())return 2;
@@ -2144,6 +2190,9 @@ int main(int argc,char **argv)
     }
     if(!QueryPerformanceFrequency(&frequency))frequency.QuadPart=0;
     if(!startLogs()){fputs("Cannot create committed logs in current directory.\n",stderr);return 1;}configure(cases);machineInfo(argc,argv);checkpoint("startup");
+    note("OPTION --present %s",cases->blit?"blit":"flip");
+    fprintf(summaryFile,"Presentation: %s%s\n",cases->blit?"blit":"flip",traceBind?" (binding diagnostic)":"");
+    if(traceBind)note("TRACEBIND enabled, flip status query before each timed lock");
     note("OPTION --diag %s",diagNames[diagnostic]);
     note("ROUTE_MODE %s",advanced()&&choice[GEOM]==2&&(frames==72||frames==630)&&diagnostic!=LIVE?"indexed":"live");
 

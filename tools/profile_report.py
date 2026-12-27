@@ -23,7 +23,7 @@ def table(path):
 def read(folder, label, mask, renderer="original", frames_expected=72):
     log = (folder/'RUN.LOG').read_text(errors='replace')
     opts = dict(re.findall(r'OPTION --(\w+) (\S+)', log))
-    require(re.search(r'version=solbench-1\.[5678] ',log) and opts.get('renderer','original')==renderer and
+    require(re.search(r'version=solbench-1\.(?:[567]|8(?:-dev)?) ',log) and opts.get('renderer','original')==renderer and
             'failed=0 skipped=0 aborted=0 fatal=0' in log, 'incomplete run')
     expected = dict(mask=str(mask), scene='vault', range='classic', preset='4',
                     mode='640x480', profile='1')

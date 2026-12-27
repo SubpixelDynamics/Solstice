@@ -1,10 +1,26 @@
-SOLSTICE   /   BENCHMARK EDITION   1.8
+SOLSTICE   /   BENCHMARK EDITION   1.8-dev
 Five flights  |  Windows 98  |  ATI3DCIF  |  DirectDraw
 
 This is a standalone, non-playable benchmark. No game files are required.
 Target hardware is a Rage Pro AGP with a working 16-bit DirectDraw mode
 and ATI3DCIF.DLL. The development guest uses ATI3DCIF 4.10.2628.
 Use your installed driver. The archive includes no driver or system DLLs.
+
+PRESENTATION TEST   /   DEVELOPMENT BUILD
+
+Run BIND.BAT in a fresh writable folder. All four flights use Accelerated
+at 640x480, classic range, 72 frames. The first pair captures eight views
+before presentation and times normal flipping followed by blitting.
+Check for tearing or other display artifacts by eye. Captures cannot
+show tearing. Blitting adds a framebuffer copy and may be slower.
+
+The second pair adds --tracebind. BIND.CSV logs the front buffer's
+GetFlipStatus result just before the backbuffer lock, then query, lock,
+unlock and CIF target setup times in ms. 8876021C means still drawing.
+Other nonzero values can indicate unsupported queries or errors.
+Use these two runs for diagnosis only. Keep LOGS from all four runs.
+--present flip is the default. Use --present blit to try copying.
+Do not combine --present with the legacy --opt blit.
 
 START HERE   /   SUN VAULT 1.8
 

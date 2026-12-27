@@ -11,6 +11,7 @@ from profile_report import table, total, require
 MAPS={'original':27,'hybrid':18,'accelerated':17,'showcase':21}
 NORMAL=list(MAPS)
 MAPS['single']=16
+BIND=['accelerated','blit','trace-flip','trace-blit']
 TEST18=['original','single','hybrid','accelerated','showcase','lock','cpu','particles400']
 TESTS=NORMAL+['prepare','replay','flat','opaque','noz','nopvs','live','earlysky','material',
               'batch48','batch192','batch1536','perspective0','perspective9',
@@ -18,7 +19,7 @@ TESTS=NORMAL+['prepare','replay','flat','opaque','noz','nopvs','live','earlysky'
 
 def analyze(p):
     log=(p/'RUN.LOG').read_text(errors='replace')
-    require(re.search(r'version=solbench-1\.[78] ',log) and 'phase=run_done' in log and
+    require(re.search(r'version=solbench-1\.(?:7|8(?:-dev)?) ',log) and 'phase=run_done' in log and
             'failed=0 skipped=0 aborted=0 fatal=0' in log,'incomplete flight')
     opts=dict(re.findall(r'OPTION --(\w+) (\S+)',log))
     renderer,diag,mode=opts['renderer'],opts['diag'],opts['mode']
@@ -66,7 +67,7 @@ def analyze(p):
         if opts.get('zclear')=='lock':label='lock'
         if opts['particles']=='400':label='particles400'
     clears=['','','']
-    if 'version=solbench-1.8 ' in log:
+    if 'version=solbench-1.8' in log:
         clears=list(map(int,re.search(r'ZCLEAR trial=1 cpu=(\d+) lock=(\d+) async=(\d+)',log).groups()))
         require(sum(clears)==(0 if diag=='prepare' else n),'incorrect clear count')
         if opts['zclear']=='lock':require(not clears[2],'async clear in lock mode')
@@ -77,13 +78,30 @@ def analyze(p):
                 require(int(part['frame'])==i and float(part['cache_ms'])>=0 and
                         abs(sum(float(v) for k,v in part.items() if k.endswith('_ms'))-
                             float(frame['prepare_ms']))<.2,'CPU timing breakdown')
-    row=dict(zclear=opts.get('zclear',''),cpu_clears=clears[0],locked_clears=clears[1],async_clears=clears[2],folder=p.name,test=label,renderer=renderer,diagnostic=diag,mode=mode,frames=n,
-             fps=round(fps,3) if diag=='off' else '',low=round(low,3) if diag=='off' else '',
+    present=opts.get('present','blit' if int(opts['mask'])&512 else 'flip')
+    traced='TRACEBIND enabled' in log
+    if label=='accelerated' and (traced or present=='blit'):
+        label=('trace-' if traced else '')+present
+    row=dict(presentation=present,tracebind=int(traced),pending='',ready='',other='',query_ms='',lock_ms='',unlock_ms='',state_ms='',zclear=opts.get('zclear',''),cpu_clears=clears[0],locked_clears=clears[1],async_clears=clears[2],folder=p.name,test=label,renderer=renderer,diagnostic=diag,mode=mode,frames=n,
+             fps=round(fps,3) if diag=='off' and not traced else '',low=round(low,3) if diag=='off' and not traced else '',
              wall_ms_per_frame=round(wall/n,4),texture_bytes=size,maps=count,
              triangles=round(statistics.mean(triangles),2),coverage=coverage,
              batch=opts['batch'],perspective=opts['perspective'],view_range=opts['range'])
     for k in list(profile[0])[2:]:
         row[k]=round(total(profile,k)/n,4)
+    if traced:
+        samples=table(p/'BIND.CSV')
+        require(len(samples)==n,'incomplete binding log')
+        for i,(sample,stage) in enumerate(zip(samples,profile)):
+            require(sample['trial']=='1' and int(sample['frame'])==i,'binding sample order')
+            parts=[float(v) for k,v in sample.items() if k.endswith('_ms')]
+            require(all(math.isfinite(v) and v>=0 for v in parts) and
+                    sum(parts)<=float(stage['bind_ms'])+.02,'binding clock')
+        row['pending']=sum(x['flip_status']=='8876021C' for x in samples)
+        row['ready']=sum(x['flip_status']=='00000000' for x in samples)
+        row['other']=n-row['ready']-row['pending']
+        for k in ('query_ms','lock_ms','unlock_ms','state_ms'):
+            row[k]=round(total(samples,k)/n,5)
     return row,triangles,re.search(r'build_id=(\w+)',log)[1]
 
 def compare(a,b):
@@ -116,6 +134,11 @@ def report(logs,output,sequence=None):
         require([r['test'] for r in rows]==sequence,'wrong flight order')
         require(all(r['view_range']=='classic' and r['frames']==(630 if sequence==NORMAL else 72)
                     for r in rows),'range or length mismatch')
+    if sequence==BIND:
+        require(all(tri[k]==tri['accelerated'] for k in BIND),'geometry mismatch')
+        require(all(r['renderer']=='accelerated' and r['mode']=='640x480' and
+                    r['diagnostic']=='off' for r in rows),'wrong binding benchmark')
+        print('Flip vs blit changed pixels by view',compare(folders[0],folders[1]))
     if sequence==TEST18:
         require(tri['accelerated']==tri['lock']==tri['cpu'],'geometry changed with timing or depth settings')
         require(sum(tri['particles400'])>sum(tri['accelerated']),'particle count did not increase geometry')
@@ -136,10 +159,10 @@ if __name__=='__main__':
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('logs',type=Path)
     ap.add_argument('output',type=Path)
-    ap.add_argument('--suite',choices=['four','test','test18'])
+    ap.add_argument('--suite',choices=['four','test','test18','bind'])
     args=ap.parse_args()
     try:
-        report(args.logs,args.output,{'four':NORMAL,'test':TESTS,'test18':TEST18}.get(args.suite))
+        report(args.logs,args.output,{'four':NORMAL,'test':TESTS,'test18':TEST18,'bind':BIND}.get(args.suite))
     except ValueError as exc:
         sys.exit(str(exc))
 
