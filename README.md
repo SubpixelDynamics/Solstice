@@ -8,9 +8,17 @@ Solstice is a standalone ATI3DCIF benchmark for the ATI Rage Pro. Five fixed 630
 
 ![Neon Rain at 640x480, captured in Windows 98 on an emulated 4 MB Rage Pro](docs/neon-rain.png)
 
-## Sun Vault 1.8
+## Sun Vault 1.9
 
-Start with **TEST18.BAT** on a 4 MB Rage Pro. It runs eight short flights covering all five renderers, locked and asynchronous depth clears, CPU profiling and 400% particles. Keep the window focused and send the new LOGS folder with your system details. Flights 4 and 6 capture matching views for the depth-clear comparison.
+**Start with TEST19.BAT** in a fresh, writable Windows 98 folder. The four short flights compare Turbo, indexed triangles, x87 transforms and Sprint at 640x480x16. Each flight runs three timed trials. The last three also check all 72 camera positions and eight capture views against Turbo before timing. Keep the benchmark focused until it finishes.
+
+Please send the **LOGS** directory including captures, CPU and clock, card, bus, video memory, driver and refresh rate. Include CURRENT.TXT and LASTRUN.TXT if a flight stops. Review machine details before uploading. On the host, use `python tools/report_paths.py LOGS > paths.csv`.
+
+Sprint generates vertices live and writes the CIF pointer lists during emission. The texture set and resolution match Turbo. Use **SPRINT.BAT** for a longer 630-frame pixel check and timed flight. **SEVEN.BAT** covers the individual experiments, including driver-dependent native quads. Check [1.9 results and limitations](RESULTS19.md) before comparing numbers. The default renderer remains available.
+
+## Earlier Sun Vault suites
+
+Use **TEST18.BAT** for the 1.8 comparison on a 4 MB Rage Pro. It runs eight short flights covering all five renderers, locked and asynchronous depth clears, CPU profiling and 400% particles. Keep the window focused and send the new LOGS folder with your system details. Flights 4 and 6 capture matching views for the depth-clear comparison.
 
 Version 1.8 caches projected vertices and CIF state, reduces repeated trigonometry and submits lightmaps directly. Thanks to [sneed-and-feed for PR #2](https://github.com/SubpixelDynamics/Solstice/pull/2). The Win98 guide explains the new cache_ms field and how to use --zclear lock if you see depth artifacts.
 

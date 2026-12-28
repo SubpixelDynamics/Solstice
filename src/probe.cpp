@@ -15,7 +15,7 @@
 #include <float.h>
 #include "model.h"
 
-#define VERSION "solbench-1.8-dev"
+#define VERSION "solbench-1.9"
 #include "../build/identity.h"
 #ifdef PROBE_MOCK
 #define ATI_DLL "probemock.dll"
@@ -742,17 +742,52 @@ static inline void expandQuad(int m,C3D_VTCF *projFast){
     }
     // Expand the projected quad in place, after both area tests.
     if(mask==3){
+        if((pathFlags&POINTERS)&&!partialFan){
+            if(pathFlags&DIRECT_LIST){
+                void **p=refs[m]+count[m];
+                p[0]=p[3]=projFast;p[1]=projFast+1;
+                p[2]=p[4]=projFast+2;p[5]=projFast+3;
+            }else{
+                int tri=count[m]/3;
+                pairs[m][tri>>5]|=1u<<(tri&31);
+            }
+            count[m]+=6;return;
+        }
+        if(pathFlags&DIRECT_LIST)contiguous(m,count[m],6);
         projFast[5]=projFast[3];projFast[4]=projFast[2];projFast[3]=projFast[0];
         count[m]+=6;
     }else if(mask){
+        if(pathFlags&DIRECT_LIST)contiguous(m,count[m],3);
         if(mask==2){projFast[1]=projFast[2];projFast[2]=projFast[3];}
         count[m]+=3;
     }
 }
+static inline void materialQuad(const Surface &f,const Cached **cv,C3D_VTCF *out){
+    const Tint &t=tints[&f-route.face];
+    for(int h=0;h<4;h++){
+        const Cached &s=*cv[h];C3D_VTCF &v=out[h];
+        v.x=s.sx;v.y=s.sy;v.z=s.sz;v.w=s.hw;
+        v.s=(h==1||h==2?t.u:f.du)*v.w;v.t=(h>=2?t.v:f.dv)*v.w;
+        v.r=t.r;v.g=t.g;v.b=t.b;v.a=s.alpha;
+    }
+}
+static void litQuad(const Surface &f,const Cached **cv,C3D_VTCF *out){
+    materialQuad(f,cv,out);
+    for(int h=0;h<4;h++){
+        float sh=cv[h]->shade;C3D_VTCF &v=out[h];
+        v.r*=sh;v.g*=sh*.96f;v.b*=.62f+sh*.38f;
+    }
+}
 template<int interior> static int emitCachedFace(const Surface &f){
     if(cpu)cpuPart(CPU_CACHE);
-    const Cached *cv0=cachedIndex<interior>(f.index[0]),*cv1=cachedIndex<interior>(f.index[1]);
-    const Cached *cv2=cachedIndex<interior>(f.index[2]),*cv3=cachedIndex<interior>(f.index[3]);
+    const Cached *cv0,*cv1,*cv2,*cv3;
+    if(interior&&(pathFlags&TRANSFORM)){
+        cv0=transformed+f.index[0];cv1=transformed+f.index[1];
+        cv2=transformed+f.index[2];cv3=transformed+f.index[3];
+    }else{
+        cv0=cachedIndex<interior>(f.index[0]);cv1=cachedIndex<interior>(f.index[1]);
+        cv2=cachedIndex<interior>(f.index[2]);cv3=cachedIndex<interior>(f.index[3]);
+    }
     if(cpu)cpuPart(2);
     if(!interior){
         unsigned char cAnd=(unsigned char)(cv0->clip&cv1->clip&cv2->clip&cv3->clip);
@@ -767,6 +802,12 @@ template<int interior> static int emitCachedFace(const Surface &f){
     }
     if(count[m]+6>12288){overflow=1;if(cpu){cpu->faces++;cpuPart(0);}fastFaces++;return 1;}
     const Cached *cv[4]={cv0,cv1,cv2,cv3};
+    if(pathFlags&MATERIALS){
+        C3D_VTCF *dst=list[m]+count[m];
+        if(m==6||m==7||m==10||m==5||m==13||m==26||m==24||m==27)materialQuad(f,cv,dst);
+        else litQuad(f,cv,dst);
+        expandQuad(m,dst);fastFaces++;return 1;
+    }
     float u0=f.du,u1=f.du+f.us,v0=f.dv,v1=f.dv+f.vs;
     float uvs[4][2]={{u0,v0},{u1,v0},{u1,v1},{u0,v1}};
     unsigned col=f.tint;
@@ -903,6 +944,10 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
 #endif
             intact=0;
             Point *dst=q==tmp[0]?tmp[1]:tmp[0];int k=0;
+            if((pathFlags&TOPOLOGY)&&n<=8){
+                n=cutPolygon(dst,q,n,distances);q=dst;if(n<3)return;
+                continue;
+            }
             for(i=0;i<n;++i){
                 int j=i?i-1:n-1;
                 if((distances[i]>=0)!=(distances[j]>=0)){
@@ -1000,6 +1045,7 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
         float area=(proj[i-1].x-proj[0].x)*(proj[i].y-proj[0].y)-(proj[i-1].y-proj[0].y)*(proj[i].x-proj[0].x);
         float epsilon=advanced()?.45f*(width*height/307200.f):.45f;
         if(area>-epsilon&&area<epsilon)continue;
+        if(pathFlags&DIRECT_LIST)contiguous(m,count[m],3);
         C3D_VTCF *v=list[m]+count[m];v[0]=proj[0];v[1]=proj[i-1];v[2]=proj[i];count[m]+=3;
         if(lm){
             C3D_VTCF *out=list[lm]+count[lm];
@@ -1045,8 +1091,13 @@ static float atlasEnd(float lo,float span){
 }
 static int smallSprite(V a0,V a1,V a2,V a3,float uv,unsigned col,float offset){
     Point q[4];
-    q[0].p=camera(a0);q[1].p=camera(a1);
-    q[2].p=camera(a2);q[3].p=camera(a3);
+    if(pathFlags&DIRECT_LIST){
+        camera87(a0,q[0].p);camera87(a1,q[1].p);
+        camera87(a2,q[2].p);camera87(a3,q[3].p);
+    }else{
+        q[0].p=camera(a0);q[1].p=camera(a1);
+        q[2].p=camera(a2);q[3].p=camera(a3);
+    }
     if(q[1].p.x-q[0].p.x>q[0].p.z*.12f)return 0;
     for(int i=0;i<4;i++)if(pointClip(q[i].p))return 0;
     if(count[6]+6>12288){overflow=1;return 1;}
@@ -1088,6 +1139,9 @@ static void glow(V p,float w,float h,unsigned col){
     if(!rich||mirror)return;
     for(int j=haloCount-1;j>=0&&j>=haloCount-12;j--){
         Halo &b=halos[j];
+        // A merge requires distance <= 0.2*w. A full-width depth gap
+        // alone excludes a lamp without evaluating the other components.
+        if((pathFlags&DIRECT_LIST)&&fabs(b.p.z-p.z)>w)continue;
         if(fabs(b.w-w)>.28f*w||fabs(b.h-h)>.28f*h)continue;
         V delta=p-b.p;
         if(delta.x*delta.x+delta.y*delta.y+delta.z*delta.z>.04f*w*w)continue;
@@ -1354,6 +1408,7 @@ static void cachedWorld(){
         culled+=(index[frameIndex+1]-index[frameIndex])-(shorter[frameIndex+1]-shorter[frameIndex]);
         index=shorter;reject=0;
     }
+    if(pathFlags&TRANSFORM)transformBatch(index[frameIndex],index[frameIndex+1]);
     const BYTE *planes=route.planes[extended][frameIndex];
     const BYTE *partial=route.partial[extended][frameIndex];
     for(int i=index[frameIndex];i<index[frameIndex+1];i++){
@@ -1376,6 +1431,7 @@ static void cachedWorld(){
                     }
                     start=count[m];
                 }
+                partialFan=mask;
                 // Interior commands never need plane tests. Send boundary
                 // faces directly to the clipper to avoid a second cache walk.
                 if((pathFlags&INTERIOR)?(!(code&INSIDE)||!emitCachedFace<1>(f)):!emitCachedFace<0>(f)){
@@ -1385,6 +1441,7 @@ static void cachedWorld(){
                          f.tint,f.us,f.vs,f.du,f.dv);
                     batchFace=NULL;activePlanes=0;
                 }
+                partialFan=0;
                 if(mask&&count[m]-start==3*(mask>>4)){
                     int dst=start;
                     for(int src=start;src<count[m];src+=3,mask>>=1){
@@ -1525,6 +1582,7 @@ static void reflectedWorld(){
 }
 static int prepare(const Test *test,float time){
     blockCount=culled=fastFaces=fallbackFaces=0;emission=1;clockT=time;rich=test->effects;if(city==4)jungleTravel();else if(city==3)diveCamera();else if(city==2)flyCamera();else if(city)cityTravel();else travel();tris=overflow=mirror=0;
+    if((pathFlags&POINTERS)&&!(pathFlags&DIRECT_LIST))memset(pairs,0,sizeof(pairs));
     if(pathFlags&RINGS)for(int l=0;l<3;l++)ringCache[l].segments=0;
     haloCount=0;memset(count,0,sizeof(count));
     if((city<2||city==4)&&choice[REFLECT]){mirror=1;if(city==4)jungle();else if(city)metropolis();else if(choice[REFLECT]==2&&!renderer)world();else{
@@ -1641,6 +1699,7 @@ static int finishPass(int index){
     }
     return 1;
 }
+#include "indexed.h"
 static int render(const Test *,float time){
     int solid=diagnostic==FLAT_ONLY||diagnostic==OPAQUE_ONLY;
     if(diagnostic==FLAT_ONLY&&!val(C3D_ERS_TMAP_EN,0))return 0;
@@ -1697,6 +1756,19 @@ static int render(const Test *,float time){
                 float cut=renderer?.075f:extended?.018f:.045f;
                 for(int j=0;j<nb;j+=3){
                     C3D_VTCF *p=list[base]+first+j;
+                    C3D_VTCF split[3];
+                    if(pathFlags&DIRECT_LIST){
+                        void **r=refs[base]+first+j;
+                        if(((C3D_VTCF*)r[0])->w<cut&&((C3D_VTCF*)r[1])->w<cut&&((C3D_VTCF*)r[2])->w<cut)continue;
+                        for(int d=0;d<3;d++){
+                            C3D_VTCF &v=vertices[used];v=*(C3D_VTCF*)r[d];
+                            v.s*=scale;v.t*=scale;
+                            v.r=v.g=v.b=v.a=255;vertexPointers[used++]=&v;
+                        }
+                        continue;
+                    }else if((pathFlags&POINTERS)&&first+j&&paired(base,(first+j)/3-1)){
+                        split[0]=p[-3];split[1]=p[-1];split[2]=p[0];p=split;
+                    }
                     // Keep detail through the transition to its low-frequency mip levels.
                     if(p[0].w<cut && p[1].w<cut && p[2].w<cut)continue;
                     for(int h=0;h<3;h++){
@@ -1747,6 +1819,18 @@ static int render(const Test *,float time){
         int texture=m==11?28:m==13?25:m==27?23:m;
         trackMaterial(m==5?4:(m==13||m==6||m==26)?5:1,m,texture);
         if(diagnostic!=FLAT_ONLY&&!state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(texture)].handle))return 0;
+        if(pathFlags&DIRECT_LIST){
+            for(int j=0;j<n;j+=batchSize){
+                if(recording)recording->calls++;
+                C3D_EC ec=api.RenderPrimList(refs[m]+j,min(n-j,batchSize));
+                if(ec)return error("direct RenderPrimList",ec);
+            }
+            tris+=n/3;continue;
+        }
+        if(pathFlags&POINTERS){
+            if(!indexedDraw(m,n))return 0;
+            tris+=n/3;continue;
+        }
         int sort=(tune&FRONT)&&i<11;
         if(sort)frontOrder(m,n);
         for(int j=0;j<n;j+=batchSize){
@@ -2234,7 +2318,7 @@ static void usage(void){
     puts("--tracebind");
     puts("--checkpixels");
     puts("--pvs base geometry particles both");
-    puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo");
+    puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo indexed batch light topology materials x87 quads six seven sprint");
     puts("--present flip blit");
     puts("--diag off sync material cpu prepare flat opaque noz nopvs live tl mesh earlysky");
     puts("--target 20 30");
@@ -2352,6 +2436,7 @@ int main(int argc,char **argv)
     }
     if(diagnostic)profiling=1;
     plan();presentAll=1;
+    if(Vault::pathFlags&Vault::QUADS)checkPixels=1;
     if(pathIndex&&(!advanced()||diagnostic||adaptive||Vault::visibility!=3||
        width!=640||height!=480||choice[GEOM]!=2||(frames!=72&&frames!=630)))return 2;
     if(checkPixels&&(!advanced()||diagnostic||!Vault::visibility||width!=640||height!=480||

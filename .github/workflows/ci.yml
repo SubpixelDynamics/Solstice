@@ -121,22 +121,33 @@ jobs:
           digest=$(sha256sum --binary "$zip")
           printf '%s  %s\n' "${digest%% *}" "$zip" | cmp - SHA256SUMS.txt
           cat > notes.md <<'NOTES'
-          ## Test on a real Rage Pro
+          ## Solstice 1.9 for Windows 98
 
-          1. Extract **Solstice-Benchmark-Win98-*.zip** into a new writable Win98 folder with at least 128 MB free. Use your installed ATI3DCIF driver.
-          2. Run **TEST18.BAT**. Keep it focused for eight short 640x480 flights. Brief black screens during mode changes are normal.
-          3. Zip **LOGS** with the captures. Include CPU, clock, card, bus, VRAM, driver and refresh rate. Check logs for machine details before sharing. On failure include CURRENT.TXT, LASTRUN.TXT and the flight number.
+          **Run TEST19.BAT first.** Extract the ZIP into a fresh writable folder with 128 MB free on disk. Use your installed ATI3DCIF driver and keep the benchmark focused. Black screens during mode changes are normal.
 
-          ## Changes in 1.8
+          1. Turbo sets the reference at 640x480x16 on a 4 MB or 8 MB Rage Pro.
+          2. Indexed triangles reuse shared corners.
+          3. The x87 build path tests hand-written camera transforms.
+          4. Sprint builds CIF pointer lists while emitting geometry and specializes material and sprite processing.
 
-          - Shared projections, cached CIF state, fewer trigonometric calls and direct lightmap submission. Thanks to @sneed-and-feed for #2.
-          - Compare Accelerated flights 4 and 6 for async versus locked depth clears. Report visual differences. RUN.LOG records which clear paths ran.
-          - Flight 7 adds cache_ms to CPU.CSV. Exclude this diagnostic from FPS rankings. Flight 8 tests 400% particles.
-          - FOUR17.BAT and TEST17.BAT remain available for longer comparisons. Use EIGHT.BAT only on 8 MB hardware.
+          Each flight has three timed trials. Flights 2 through 4 also compare 80 views against Turbo before timing. A single changed pixel stops the batch. **SPRINT.BAT** checks the full 630-frame route plus eight capture views. **SEVEN.BAT** is the optional experimental suite.
+
+          ## Changes since 1.8
+
+          - Added finer visibility for static triangles, reflected geometry and particles, plus clipping and command-list optimizations.
+          - Added live Sprint rendering without a flight replay buffer or extra video memory. The separate packed playback experiment is excluded from live FPS comparisons.
+          - Added backbuffer checks, blit and flip comparisons and host-side log analysis. The earlier benchmark suites remain available.
+
+          In the short Win98 test on optimized 86Box, Sprint reached **86.01 guest FPS** versus **83.85** for Turbo. All 400 paired views matched. The six modes reported the same free video memory. Native quads are experimental and limited to constant-texel additive sprites. Physical results are still needed.
+
+          ## Results wanted
+
+          Please zip **LOGS** with the captures. Include CPU, clock, card, bus, VRAM, driver and refresh rate. Check the logs for machine details before sharing. If a flight stops, include CURRENT.TXT, LASTRUN.TXT and the flight number. We especially want matched Turbo and Sprint results, any pixel differences and any lockups on physical cards.
+
           NOTES
           source_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          printf '\n[Testing guide](%s/blob/%s/kit/README.TXT) · [Source for this build](%s/tree/%s)\n' \
-            "$source_url" "$GITHUB_SHA" "$source_url" "$GITHUB_SHA" >> notes.md
+          printf '\n[Benchmark results](%s/blob/%s/RESULTS19.md) · [Testing guide](%s/blob/%s/kit/README.TXT) · [Source for this build](%s/tree/%s)\n' \
+            "$source_url" "$GITHUB_SHA" "$source_url" "$GITHUB_SHA" "$source_url" "$GITHUB_SHA" >> notes.md
           gh release create "$tag" "$zip" SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --title "Solstice Benchmark 1.8 (build $GITHUB_RUN_NUMBER)" \
+            --target "$GITHUB_SHA" --title "Solstice Benchmark 1.9 (build $GITHUB_RUN_NUMBER)" \
             --notes-file notes.md

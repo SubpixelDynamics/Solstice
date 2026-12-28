@@ -1,4 +1,4 @@
-"""Validate 1.7 and 1.8 Sun Vault logs. Accept a partial hardware batch as well as complete suites."""
+"""Validate 1.7 through 1.9 Sun Vault logs. Accept a partial hardware batch as well as complete suites."""
 from pathlib import Path
 import argparse
 import csv
@@ -20,7 +20,7 @@ TESTS=NORMAL+['prepare','replay','flat','opaque','noz','nopvs','live','earlysky'
 
 def analyze(p):
     log=(p/'RUN.LOG').read_text(errors='replace')
-    require(re.search(r'version=solbench-1\.(?:7|8(?:-dev)?) ',log) and 'phase=run_done' in log and
+    require(re.search(r'version=solbench-1\.(?:7|8(?:-dev)?|9) ',log) and 'phase=run_done' in log and
             'failed=0 skipped=0 aborted=0 fatal=0' in log,'incomplete flight')
     opts=dict(re.findall(r'OPTION --(\w+) (\S+)',log))
     renderer,diag,mode=opts['renderer'],opts['diag'],opts['mode']
@@ -68,7 +68,7 @@ def analyze(p):
         if opts.get('zclear')=='lock':label='lock'
         if opts['particles']=='400':label='particles400'
     clears=['','','']
-    if 'version=solbench-1.8' in log:
+    if 'version=solbench-1.8' in log or 'version=solbench-1.9' in log:
         clears=list(map(int,re.search(r'ZCLEAR trial=1 cpu=(\d+) lock=(\d+) async=(\d+)',log).groups()))
         require(sum(clears)==(0 if diag=='prepare' else n),'incorrect clear count')
         if opts['zclear']=='lock':require(not clears[2],'async clear in lock mode')

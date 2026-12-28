@@ -60,6 +60,7 @@ struct Cached {
 };
 static Cached transformed[16384];
 static float flickerC,flickerS;
+#include "seven.h"
 static inline unsigned char pointClip(const V &p){
     return (unsigned char)((p.z-.55f<0)|
         ((p.z*320.0f-p.x*382.0f<0)<<1)|
@@ -71,8 +72,8 @@ template<int interior> static inline const Cached *cachedIndex(int i){
     Cached &out=transformed[i];
     if(out.frame!=stamp){
         const LightPoint &v=route.point[i];
-        out.p=camera(v.world);
-        out.shade=v.ambient+.13f*(v.cosZ*flickerC-v.sinZ*flickerS);
+        if(pathFlags&X87)camera87(v.world,out.p);else out.p=camera(v.world);
+        out.shade=(pathFlags&LIGHTING)?sharedLight(i):v.ambient+.13f*(v.cosZ*flickerC-v.sinZ*flickerS);
         unsigned char c=interior?BYTE(0):pointClip(out.p);
         out.clip=c;
         if(!c){
@@ -85,6 +86,20 @@ template<int interior> static inline const Cached *cachedIndex(int i){
         out.frame=stamp;
     }
     return &out;
+}
+// Gather only this view. Boundary-only points are handled by the clipper.
+static void transformBatch(int first,int last){
+    static int seen[16384];
+    static WORD ids[16384];int n=0;
+    for(int j=first;j<last;j++){
+        WORD code=route.step[j];if(!(code&INSIDE))continue;
+        const Surface &f=route.face[code&FACE_ID];
+        for(int k=0;k<4;k++){
+            WORD id=f.index[k];
+            if(seen[id]!=stamp){ids[n++]=id;seen[id]=stamp;}
+        }
+    }
+    for(int i=0;i<n;i++)cachedIndex<1>(ids[i]);
 }
 static inline V cachedPoint(int k){
     return cachedIndex<0>(batchFace->index[k])->p;
@@ -111,6 +126,7 @@ static int loadRoute(){
         if(!compactRoute())return error("compact route capacity",route.steps);
         note("COMPACT commands=%d setup_ms=%.3f",compactStart[1][710]-route.steps,nowMS()-start);
     }
+    if(pathFlags&EXPERIMENTS)initSeven();
     note("ROUTE vertices=%d faces=%d indices=%d hash=%08X",route.points,route.faces,route.steps,h);
     return 1;
 }

@@ -112,17 +112,47 @@ slots=list(map(int,re.search(r'vaultOffset\[\]=\{([-0-9,]+)\}',(root/'src/vault1
 assert [(i,x) for i,x in enumerate(slots) if x!=-1]==list(zip((6,15,16,17,18),range(0,len(atlas),23912)))
 route=checked_asset('ROUTE.DAT','route_id.h','ROUTE_HASH')
 points,faces,steps=unpack_from('<3i',route)
-assert 0<points<=16384 and 0<faces<=8192 and 0<steps<=3000000
+assert 0<points<=16384 and 0<faces<=4096 and 0<steps<=3000000
 ranges=unpack_from('<1422i',route,12)
 assert ranges[0]==0 and ranges[-1]==steps and all(a<=b for a,b in zip(ranges,ranges[1:]))
 assert ranges[710]==ranges[711]
 pos=12+1422*4
 assert max(unpack_from('<21300I',route,pos))<1<<20
-pos+=21300*4+16384*24
+pos+=21300*4+1420*56
+partial=route[pos:pos+1420*128]
+pos+=1420*(128+32+32)
+planes=route[pos:pos+1420*128]
+pos+=1420*128+16384*24
+materials=[]
 for j in range(faces):
     a,b,c,d,m=unpack_from('<4Hi',route,pos+32*j)
     assert max(a,b,c,d)<points and m in (1,2,3,4,7,9,50,51,52,53)
-pos+=8192*32
+    materials.append(m)
+pos+=4096*32
 assert len(route)==pos+steps*2
-assert all((i&32767)<faces for i, in iter_unpack('<H',route[pos:]))
+kept=0
+for view in range(1420):
+    k=view+view//710
+    first,last=ranges[k:k+2]
+    edge=fan=0
+    for code, in iter_unpack('<H',route[pos+2*first:pos+2*last]):
+        surface=code&4095
+        assert surface<faces
+        if code&0xc000:
+            continue
+        kept+=1
+        if materials[surface]>=50:
+            assert code<4096
+            continue
+        if not code&4096:
+            assert edge<128 and 0<planes[view*128+edge]<32
+            edge+=1
+        if code&8192:
+            assert fan<128
+            n,bits=divmod(partial[view*128+fan],16)
+            assert 2<=n<=4 and 0<bits<(1<<n)
+            fan+=1
+    assert not any(planes[view*128+edge:(view+1)*128])
+    assert not any(partial[view*128+fan:(view+1)*128])
+assert steps+kept<=3000000
 print('PASS indexed visibility, effect atlas and Showcase banks')

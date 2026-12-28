@@ -84,6 +84,7 @@ static int checkRoute(){
     for(unsigned i=0;i<n;i++)h=(h^((BYTE*)&route)[i])*16777619u;
     if(h!=ROUTE_HASH)return 2;
     if(!compactRoute())return 29;
+    initSeven();
     makeCases();preset(0);choice[REFLECT]=1;tune=LATE|SUN|TEX|CLEARZ|LOD;
     int different=0;
     for(renderer=3;renderer<=4;renderer++)for(extended=0;extended<=1;extended++){
@@ -155,6 +156,28 @@ static int checkRoute(){
                         printf("stream mismatch flags=%d renderer=%d extended=%d view=%d material=%d\n",
                                pathFlags,renderer,extended,k,m);
                         return 31;
+                    }
+                }
+            }
+            // The last mode above is Turbo. Keep the triangle stream
+            // as reference, resolving shared vertices in submission order.
+            for(m=0;m<28;m++){
+                counts[m]=count[m];memcpy(baseline[m],list[m],sizeof(C3D_VTCF)*count[m]);
+            }
+            const int variants[]={POINTERS,TRANSFORM,LIGHTING,TOPOLOGY,MATERIALS,X87,
+                POINTERS|QUADS,EXPERIMENTS&~QUADS,EXPERIMENTS,
+                POINTERS|MATERIALS|X87|DIRECT_LIST};
+            for(int mode=0;mode<sizeof(variants)/sizeof(variants[0]);mode++){
+                pathFlags=TURBO|variants[mode];
+                if(!prepare(cases,time))return 32;
+                for(m=0;m<28;m++){
+                    if(count[m]!=counts[m])return 33;
+                    for(int b=0;b<count[m];b++){
+                        if(memcmp(logicalVertex(m,b),baseline[m]+b,sizeof(C3D_VTCF))){
+                            printf("Turbo mismatch flags=%d renderer=%d extended=%d view=%d material=%d vertex=%d\n",
+                                   pathFlags,renderer,extended,k,m,b);
+                            return 34;
+                        }
                     }
                 }
             }

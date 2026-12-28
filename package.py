@@ -56,6 +56,13 @@ accel=base17+'accelerated'
 suite17('PATHS',['BENCH.EXE --profile --frames 72 --renderer accelerated --present blit --path '+mode+
  (' --checkpixels' if mode!='base' else '')+(' --capture' if mode in ('base','live','packed') else '')
  for mode in ['base','triangles','reflections','rings','sprites','live','packed']])
+suite17('TEST19',['BENCH.EXE --renderer accelerated --present blit --frames 72 --profile --path '+mode+
+ ' --repeats 3'+(' --capture' if mode in ('turbo','sprint') else '')+(' --checkpixels' if mode!='turbo' else '')
+ for mode in ['turbo','indexed','x87','sprint']])
+suite17('SPRINT',['BENCH.EXE --renderer accelerated --present blit --frames 630 --profile --path sprint --checkpixels'])
+suite17('SEVEN',['BENCH.EXE --renderer accelerated --present blit --frames 72 --profile --path '+mode+
+ ' --repeats 3'+(' --capture' if mode in ('turbo','six','sprint') else '')+(' --checkpixels' if mode!='turbo' else '')
+ for mode in ['turbo','indexed','batch','light','topology','materials','x87','six','sprint','quads','seven']])
 suite17('CLIP',['BENCH.EXE --renderer accelerated --present blit --frames 72 --profile --repeats 3 --path '+mode+
  (' --checkpixels' if mode!='base' else '')+(' --capture' if mode in ('base','live','turbo') else '')
  for mode in ['base','live','interior','edges','mirror','compact','turbo']])
@@ -78,7 +85,7 @@ for i,size in enumerate(['640x480','512x384','400x300']):
  lines += [accel+' --mode '+size+' --target 20','if errorlevel 5 goto end','if errorlevel 4 goto next'+str(i),'if errorlevel 1 goto end','BENCH.EXE --demo --profile --renderer accelerated --range classic --mode '+size,'goto end',':next'+str(i)]
 lines += ['BENCH.EXE --demo --profile --renderer accelerated --range classic --mode 320x240',':end','']
 save('AUTO17.BAT','\n'.join(lines))
-files=['CLIP.BAT','PATHS.BAT','CULL.BAT','BIND.BAT','TEST18.BAT','ROUTE.DAT','VAULT17.DAT','ACCEL.BAT','SHOWCASE.BAT','FOUR17.BAT','TEST17.BAT','TL17.BAT','MESH17.BAT','AUTO17.BAT','PRELIT.DAT','SINGLE.BAT','HYBRID.BAT','ORIGINAL.BAT','PAIR.BAT','TEST16.BAT','LEAN.BAT','TESTALL.BAT','FAST.BAT','BENCH.EXE' ,'QUALITY.DAT','CITY.DAT','CITY.BAT','JUNGLE.BAT','JUNGLE.DAT','SKY.BAT','DEEP.BAT','SKY.DAT','DEEP.DAT','README.TXT','FOUR.BAT','EIGHT.BAT','DUAL.BAT','RGB.BAT']
+files=['TEST19.BAT','SPRINT.BAT','SEVEN.BAT','CLIP.BAT','PATHS.BAT','CULL.BAT','BIND.BAT','TEST18.BAT','ROUTE.DAT','VAULT17.DAT','ACCEL.BAT','SHOWCASE.BAT','FOUR17.BAT','TEST17.BAT','TL17.BAT','MESH17.BAT','AUTO17.BAT','PRELIT.DAT','SINGLE.BAT','HYBRID.BAT','ORIGINAL.BAT','PAIR.BAT','TEST16.BAT','LEAN.BAT','TESTALL.BAT','FAST.BAT','BENCH.EXE' ,'QUALITY.DAT','CITY.DAT','CITY.BAT','JUNGLE.BAT','JUNGLE.DAT','SKY.BAT','DEEP.BAT','SKY.DAT','DEEP.DAT','README.TXT','FOUR.BAT','EIGHT.BAT','DUAL.BAT','RGB.BAT']
 # Keep DOS command lines under the Windows 98 shell limit.
 batch=(kit/'TESTALL.BAT').read_bytes()
 assert len(batch.splitlines())==71 and batch.count(b'\r\n')==71
@@ -91,7 +98,7 @@ for name in files:
  if name.endswith('.BAT'):
   raw=(kit/name).read_bytes()
   assert b'\n' not in raw.replace(b'\r\n',b'') and max(map(len,raw.splitlines()))<126,name
-for name,runs in [('CLIP',7),('PATHS',7),('CULL',6),('BIND',4),('TEST18',8),('FOUR17',4),('TEST17',21),('TL17',1),('MESH17',1)]:
+for name,runs in [('TEST19',4),('SPRINT',1),('SEVEN',11),('CLIP',7),('PATHS',7),('CULL',6),('BIND',4),('TEST18',8),('FOUR17',4),('TEST17',21),('TL17',1),('MESH17',1)]:
  data=(kit/(name+'.BAT')).read_bytes()
  assert data.count(b'BENCH.EXE --')==runs and data.count(b'if errorlevel 1 goto stopped')==runs
 save('HASHES.TXT',''.join(sha(f)+'  '+f+'\n' for f in files))

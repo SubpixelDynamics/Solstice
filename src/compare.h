@@ -31,12 +31,15 @@ static int compareViews(const Test *c){
     WORD *ref=(WORD*)malloc(width*height*2);
     if(!ref)return error("pixel reference",0);
     int path=Vault::pathFlags,mode=Vault::visibility,saved=0,total=0,done=0;
+    int againstTurbo=path&Vault::EXPERIMENTS;
+    if(againstTurbo)note("PIXEL_REFERENCE turbo");
+    Vault::indexedPairs=Vault::nativeQuads=0;
     cacheStates=1;
     for(int i=0;i<frames+8&&pump();i++){
         int index=i>=frames?702+i-frames:frames==72?630+i:i;
         float time=i>=frames?(i-frames+.4f)/8.f:(float)i/(frames-1);
         int changes=0;
-        Vault::pathFlags=0;
+        Vault::pathFlags=againstTurbo?Vault::TURBO:0;
         Vault::visibility=path?mode:0;
         if(!checkView(c,index,time,ref,0,changes,saved))break;
         Vault::pathFlags=path;Vault::visibility=mode;
@@ -45,7 +48,9 @@ static int compareViews(const Test *c){
         if(!(done%32)){note("PIXEL_PROGRESS views=%d changed=%d",done,total);durable(logFile);}
     }
     free(ref);Vault::pathFlags=path;Vault::visibility=mode;
+    if(againstTurbo)note("INDEXED pairs=%u native=%u",Vault::indexedPairs,Vault::nativeQuads);
     note("PIXEL_CHECK views=%d changed=%d triangles_saved=%d",done,total,saved);
     durable(logFile);
+    if((path&Vault::QUADS)&&!Vault::nativeQuads)return error("no eligible native quads",0);
     return done==frames+8&&!total?1:error("pixel comparison",total);
 }

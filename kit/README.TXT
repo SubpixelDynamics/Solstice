@@ -1,5 +1,42 @@
-SOLSTICE   /   BENCHMARK EDITION   1.8-dev
+SOLSTICE   /   BENCHMARK EDITION   1.9
 Five flights  |  Windows 98  |  ATI3DCIF  |  DirectDraw
+
+START HERE   /   SUN VAULT 1.9
+
+Extract into a new writable Win98 folder with 128 MB free on disk.
+Run TEST19.BAT on a 4 MB or 8 MB Rage Pro and keep the benchmark focused.
+Allow the untimed pixel checks to finish. Each of four 72-frame flights
+uses 640x480x16, Accelerated, extended range, blit and three timed trials.
+  1  Turbo reference     2  Indexed triangles
+  3  x87 transforms      4  Sprint
+Flights 2-4 compare all 80 views against Turbo before timing. A single
+changed pixel stops the batch. Save LOGS including captures, CURRENT.TXT
+and LASTRUN.TXT. Include CPU, clock, card, VRAM, bus, driver and refresh
+rate. Review the machine details before sharing logs.
+Run SPRINT.BAT for the long 630-frame comparison against Turbo's pixels.
+Use separate folders for optional suites. The checks take time on Win98.
+
+SEVEN.BAT runs the Turbo baseline and ten live variants, three trials
+each. Each variant uses --checkpixels against Turbo before timing.
+Save LOGS and CURRENT.TXT, including any failed flight. No playback data
+is used by this suite. All modes use Turbo's standard texture set.
+  indexed     share two corners in each eligible pair of triangles
+  batch       gather and transform unique interior vertices per frame
+  light       evaluate identical static lighting expressions once per frame
+  topology    look up polygon clipping operations from vertex signs
+  materials   specialize static lit and unlit surfaces
+  x87         use assembly for the static camera transform
+  six         combine the above six with triangle submission
+  sprint      build pointer lists during emission, use x87 and material loops
+  quads       use native CIF quads on constant-texel additive sprites
+  seven       combine all seven
+Native quads run last with mandatory pixel checks. General textured
+quads changed pixels in the emulator, so these modes restrict native
+submission to constant-texel additive sprites. They require an eligible
+sprite and zero changed pixels before timing. If a check fails, the
+batch stops. Sprint also uses a depth check during halo merging.
+No new mode is enabled by default.
+The on-disk route is unchanged. The default path remains base.
 
 CLIP.BAT tests seven real-time modes on the short Accelerated flight.
 It runs three timed trials per mode. Keep the entire LOGS directory.
@@ -22,7 +59,7 @@ verifies decompression and times playback separately. Setup is excluded.
 The stream limit is 112 MiB. Use a short run first on low-memory machines.
 Do not rank packed playback against real-time geometry generation.
 
---checkpixels with any non-base path compares with base at identical
+--checkpixels in PATHS.BAT and CLIP.BAT compares with base at identical
 settings before timing. A single differing 16-bit pixel fails the run.
 Use Accelerated or Showcase with high geometry, --pvs both, 640x480
 and 72 or 630 frames. Leave adaptive and --diag off for these paths.
@@ -68,13 +105,13 @@ Use these two runs for diagnosis only. Keep LOGS from all four runs.
 --present flip is the default. Use --present blit to try copying.
 Do not combine --present with the legacy --opt blit.
 
-START HERE   /   SUN VAULT 1.8
+LEGACY TEST18 SUITE   /   SUN VAULT 1.8
 
 Extract the entire ZIP into a fresh writable folder. Stay in Windows 98
 and leave the benchmark focused. Dark screens while loading are normal.
 Allow 128 MB of free disk space for the kit, captures and logs.
 
-For a quick hardware test, run TEST18.BAT in a fresh folder. Leave it
+For the previous suite, run TEST18.BAT in a fresh folder. Leave it
 focused for eight 72-frame flights at 640x480x16, Classic range, 4 MB.
 Send the LOGS folder, including captures, and your hardware and driver
 details. On failure keep CURRENT.TXT and LASTRUN.TXT too.

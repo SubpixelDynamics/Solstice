@@ -89,6 +89,12 @@ static int buildPacked(const Test *c){
     fprintf(summaryFile,"Precomputed playback, %u bytes from %u, %.2f ms setup excluded from FPS.\n",packedBytes,rawBytes,ms);
     return 1;
 }
-static const char *pathNames[]={"base","triangles","reflections","rings","sprites","live","packed","interior","mirror","edges","compact","turbo",NULL};
-static const int pathModes[]={0,Vault::PARTIAL,Vault::MIRROR_MASK,Vault::RINGS,Vault::SPRITES,Vault::ALL_LIVE,Vault::ALL_LIVE|Vault::PACKED,Vault::ALL_LIVE|Vault::INTERIOR,Vault::ALL_LIVE|Vault::EMPTY_MIRROR,Vault::ALL_LIVE|Vault::INTERIOR|Vault::EDGE_PLANES,Vault::ALL_LIVE|Vault::COMPACT,Vault::TURBO};
+static const char *pathNames[]={"base","triangles","reflections","rings","sprites","live","packed","interior","mirror","edges","compact","turbo",
+    "indexed","batch","light","topology","materials","x87","quads","six","seven","sprint",NULL};
+static const int pathModes[]={0,Vault::PARTIAL,Vault::MIRROR_MASK,Vault::RINGS,Vault::SPRITES,Vault::ALL_LIVE,Vault::ALL_LIVE|Vault::PACKED,Vault::ALL_LIVE|Vault::INTERIOR,Vault::ALL_LIVE|Vault::EMPTY_MIRROR,Vault::ALL_LIVE|Vault::INTERIOR|Vault::EDGE_PLANES,Vault::ALL_LIVE|Vault::COMPACT,Vault::TURBO,
+    Vault::TURBO|Vault::POINTERS,Vault::TURBO|Vault::TRANSFORM,Vault::TURBO|Vault::LIGHTING,
+    Vault::TURBO|Vault::TOPOLOGY,Vault::TURBO|Vault::MATERIALS,Vault::TURBO|Vault::X87,
+    Vault::TURBO|Vault::POINTERS|Vault::QUADS,Vault::TURBO|(Vault::EXPERIMENTS&~Vault::QUADS),
+    Vault::TURBO|Vault::EXPERIMENTS,
+    Vault::TURBO|Vault::POINTERS|Vault::MATERIALS|Vault::X87|Vault::DIRECT_LIST};
 static int pathIndex;
