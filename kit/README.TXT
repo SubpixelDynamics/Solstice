@@ -1,6 +1,17 @@
 SOLSTICE   /   BENCHMARK EDITION   1.10
 Five flights  |  Windows 98  |  ATI3DCIF  |  DirectDraw
 
+VEIL   /   OPAQUE AND WATER VISIBILITY   /   DEVELOPMENT BUILD
+
+Extract the entire ZIP to a fresh folder. Keep VEIL.DAT with BENCH.EXE.
+Run FLYVEIL.BAT for the full 630-frame accelerated Sun Vault flight.
+Run VEIL.BAT to time Dawn, Stone (opaque), Tide (water and effects)
+and Veil (both) with three short trials each. The last four runs check
+Dawn against itself and each change against Dawn. Keep all LOGS folders,
+including failures. A self-check difference means the baseline varies.
+Use 640x480, high geometry, reflections on and 100 percent particles.
+The extra visibility table uses system RAM. Texture residency is unchanged.
+
 DAWN   /   SKY OPTIMIZATION   /   DEVELOPMENT BUILD
 
 Extract to a fresh folder. Keep BENCH.EXE and ROUTE.DAT together.

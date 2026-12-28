@@ -109,6 +109,7 @@ static int checkRoute(){
     if(h!=ROUTE_HASH)return 2;
     if(!compactRoute())return 29;
     initSeven();
+    if(!loadVeil())return 39;
     makeCases();preset(0);choice[REFLECT]=1;tune=LATE|SUN|TEX|CLEARZ|LOD;
     int different=0;
     for(renderer=3;renderer<=4;renderer++)for(extended=0;extended<=1;extended++){
@@ -227,6 +228,31 @@ static int checkRoute(){
                     raster(1);
                     omittedStatic=oldStatic;omittedFX=oldFX;
                 }
+            }
+            if(renderer==3){
+                pathFlags=SWIFT|SKY_SPANS|VEIL;
+                if(!k){
+                    // An unexpected count in the last slot must leave even
+                    // the first slot untouched. Compare every pointer.
+                    pathFlags=DAWN;
+                    if(!prepare(cases,time))return 42;
+                    static void *before[28][12288];
+                    memcpy(before,refs,sizeof(before));
+                    count[27]+=3;
+                    pathFlags=DAWN|VEIL;
+                    if(!filterVeil()||veilFallback[k]!=1||memcmp(before,refs,sizeof(before)))return 43;
+                    veilFallback[k]=0;
+                }
+                if(!prepare(cases,time)||veilFallback[k])return 40;
+                for(m=0;m<28;m++){
+                    static C3D_VTCF resolved[12288];
+                    for(int j=0;j<count[m];j++)resolved[j]=*logicalVertex(m,j);
+                    memcpy(list[m],resolved,sizeof(*resolved)*count[m]);
+                }
+                raster();
+                if(memcmp(reference,depth,sizeof(depth)))return 41;
+                raster(1);
+                omittedStatic=oldStatic;omittedFX=oldFX;
             }
             pathFlags=0;
         }

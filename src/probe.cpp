@@ -1646,6 +1646,7 @@ static void reflectedWorld(){
             wall(2,foot-half,foot+half,5.8f,0xa69dba);
         }
 }
+#include "veil.h"
 static int prepare(const Test *test,float time){
     blockCount=culled=fastFaces=fallbackFaces=0;emission=1;clockT=time;rich=test->effects;if(city==4)jungleTravel();else if(city==3)diveCamera();else if(city==2)flyCamera();else if(city)cityTravel();else travel();tris=overflow=mirror=0;
     fanUsed=0;
@@ -1667,6 +1668,7 @@ static int prepare(const Test *test,float time){
         else sprite(b.p,b.w,b.h,b.col);
     }
     if(overflow)return error("Solstice batch capacity",0);
+    if(pathFlags&VEIL)return filterVeil();
     return 1;
 }
 // Coalesce adjacent rows sharing the same visible sky spans. Never mask
@@ -2414,7 +2416,7 @@ static void usage(void){
     for(int f=1;fillNames[f];f++)printf(" %s",fillNames[f]);
     puts("");
     puts("--pvs base geometry particles both");
-    puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo indexed batch light topology materials x87 quads six seven sprint core thin rim fan dense lean rush trim weld swift dawn");
+    puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo indexed batch light topology materials x87 quads six seven sprint core thin rim fan dense lean rush trim weld swift dawn stone tide veil");
     puts("--present flip blit");
     puts("--diag off sync material cpu prepare flat opaque noz nopvs live tl mesh earlysky");
     puts("--target 20 30");
@@ -2559,6 +2561,7 @@ int main(int argc,char **argv)
     plan();presentAll=1;
     if(Vault::pathFlags&Vault::QUADS)checkPixels=1;
     int measureLean=(fillCase||!strcmp(pathNames[pathIndex],"lean"))&&(diagnostic==SYNC_PASS||diagnostic==MATERIALS);
+    if((Vault::pathFlags&Vault::VEIL)&&(renderer!=3||choice[PARTICLES]!=4||!choice[REFLECT]))return 2;
     if(pathIndex&&(!advanced()||(diagnostic&&!measureLean)||adaptive||Vault::visibility!=3||
        width!=640||height!=480||choice[GEOM]!=2||(frames!=72&&frames!=630)))return 2;
     if(checkPixels&&(!advanced()||diagnostic||!Vault::visibility||width!=640||height!=480||
@@ -2596,6 +2599,7 @@ int main(int argc,char **argv)
     _controlfp(_PC_53|_RC_NEAR,_MCW_PC|_MCW_RC);
 #ifndef ROUTE_COMPILER
     if(advanced()&&!Vault::loadRoute()){fatal=1;goto cleanup;}
+    if((Vault::pathFlags&Vault::VEIL)&&!Vault::loadVeil()){fatal=1;goto cleanup;}
 #endif
     memset(&wc,0,sizeof(wc));wc.lpfnWndProc=events;wc.hInstance=GetModuleHandleA(NULL);wc.lpszClassName="CIFHardwareProbe";
     if(!RegisterClassA(&wc)){error("RegisterClass",GetLastError());fatal=1;goto cleanup;}
@@ -2611,6 +2615,8 @@ int main(int argc,char **argv)
     if(pump())runCase(cases);
 cleanup:
     checkpoint("device_close");closeDevice();if(window){if(IsWindowVisible(window))ShowCursor(TRUE);DestroyWindow(window);window=NULL;}
+    if(Vault::pathFlags&Vault::VEIL)for(i=0;i<710;i++)if(Vault::veilFallback[i])
+        note("VEIL_FALLBACK view=%d renders=%u",i,Vault::veilFallback[i]);
     free(waitRows);free(cpuRows);
     for(i=0;i<710;i++)free(packedFrames[i].stream);
     for(i=0;i<72;i++)free(replay[i].v);

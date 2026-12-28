@@ -1,0 +1,2 @@
+#define VEIL_BYTES 266368u
+#define VEIL_HASH 2746515759u

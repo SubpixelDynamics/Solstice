@@ -69,6 +69,9 @@ assert fill_cases[0]=='control' and len(set(fill_cases))==len(fill_cases)==41
 collect('TEST110',['BENCH.EXE --fill '+case for case in fill_cases])
 short='BENCH.EXE --renderer accelerated --present blit --frames 72 --profile --path '
 # Time both paths independently even if the hardware repeatability test fails.
+collect('VEIL',[short+mode+' --repeats 3' for mode in ('dawn','stone','tide','veil')]+
+               [short+'dawn --selfcheck']+[short+mode+' --checkpixels' for mode in ('stone','tide','veil')])
+save('FLYVEIL.BAT','@echo off\nBENCH.EXE --renderer accelerated --present blit --frames 630 --profile --path veil\n')
 collect('DAWN',[short+'swift --repeats 3 --capture',short+'dawn --repeats 3 --capture',
                 short+'swift --selfcheck',short+'dawn --checkpixels'])
 save('FLYDAWN.BAT','@echo off\nBENCH.EXE --renderer accelerated --present blit --frames 630 --profile --path dawn\n')
@@ -110,14 +113,14 @@ for i,size in enumerate(['640x480','512x384','400x300']):
 lines += ['BENCH.EXE --demo --profile --renderer accelerated --range classic --mode 320x240',':end','']
 save('AUTO17.BAT','\n'.join(lines))
 save('RANK110.PY',(D/'tools/rank110.py').read_text())
-files=['DAWN.BAT','FLYDAWN.BAT','RANK110.PY','TEST110.BAT','RECHECK.BAT','SUBMIT.BAT','LIVE5.BAT','TEST19.BAT','SPRINT.BAT','SEVEN.BAT','CLIP.BAT','PATHS.BAT','CULL.BAT','BIND.BAT','TEST18.BAT','ROUTE.DAT','VAULT17.DAT','ACCEL.BAT','SHOWCASE.BAT','FOUR17.BAT','TEST17.BAT','TL17.BAT','MESH17.BAT','AUTO17.BAT','PRELIT.DAT','SINGLE.BAT','HYBRID.BAT','ORIGINAL.BAT','PAIR.BAT','TEST16.BAT','LEAN.BAT','TESTALL.BAT','FAST.BAT','BENCH.EXE' ,'QUALITY.DAT','CITY.DAT','CITY.BAT','JUNGLE.BAT','JUNGLE.DAT','SKY.BAT','DEEP.BAT','SKY.DAT','DEEP.DAT','README.TXT','FOUR.BAT','EIGHT.BAT','DUAL.BAT','RGB.BAT']
+files=['VEIL.DAT','VEIL.BAT','FLYVEIL.BAT','DAWN.BAT','FLYDAWN.BAT','RANK110.PY','TEST110.BAT','RECHECK.BAT','SUBMIT.BAT','LIVE5.BAT','TEST19.BAT','SPRINT.BAT','SEVEN.BAT','CLIP.BAT','PATHS.BAT','CULL.BAT','BIND.BAT','TEST18.BAT','ROUTE.DAT','VAULT17.DAT','ACCEL.BAT','SHOWCASE.BAT','FOUR17.BAT','TEST17.BAT','TL17.BAT','MESH17.BAT','AUTO17.BAT','PRELIT.DAT','SINGLE.BAT','HYBRID.BAT','ORIGINAL.BAT','PAIR.BAT','TEST16.BAT','LEAN.BAT','TESTALL.BAT','FAST.BAT','BENCH.EXE' ,'QUALITY.DAT','CITY.DAT','CITY.BAT','JUNGLE.BAT','JUNGLE.DAT','SKY.BAT','DEEP.BAT','SKY.DAT','DEEP.DAT','README.TXT','FOUR.BAT','EIGHT.BAT','DUAL.BAT','RGB.BAT']
 # Keep DOS command lines under the Windows 98 shell limit.
 batch=(kit/'TESTALL.BAT').read_bytes()
 assert len(batch.splitlines())==71 and batch.count(b'\r\n')==71
 assert len([line for line in batch.splitlines() if line.startswith(b'BENCH.EXE ')])==21
 assert max(map(len,batch.splitlines()))<126
 def sha(f):return sha256((kit/f).read_bytes()).hexdigest()
-for name, source in [('ROUTE.DAT','assets/ROUTE.DAT'),('VAULT17.DAT','assets/VAULT17.DAT'),('PRELIT.DAT','assets/PRELIT.DAT'),('JUNGLE.DAT','assets/JUNGLE.DAT'),('SKY.DAT','assets/SKY.DAT'),('DEEP.DAT','assets/DEEP.DAT'),('CITY.DAT','assets/CITY.DAT'),('BENCH.EXE','build/CIFPROBE.EXE'), ('QUALITY.DAT','assets/QUALITY.DAT')]:
+for name, source in [('VEIL.DAT','assets/VEIL.DAT'),('ROUTE.DAT','assets/ROUTE.DAT'),('VAULT17.DAT','assets/VAULT17.DAT'),('PRELIT.DAT','assets/PRELIT.DAT'),('JUNGLE.DAT','assets/JUNGLE.DAT'),('SKY.DAT','assets/SKY.DAT'),('DEEP.DAT','assets/DEEP.DAT'),('CITY.DAT','assets/CITY.DAT'),('BENCH.EXE','build/CIFPROBE.EXE'), ('QUALITY.DAT','assets/QUALITY.DAT')]:
  assert (kit/name).read_bytes() == (D/source).read_bytes()
 for name in files:
  if name.endswith('.BAT'):

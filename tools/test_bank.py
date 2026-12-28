@@ -110,6 +110,7 @@ atlas=checked_asset('VAULT17.DAT','vault17.h','VAULT_HASH')
 assert len(atlas)==5*23912
 slots=list(map(int,re.search(r'vaultOffset\[\]=\{([-0-9,]+)\}',(root/'src/vault17.h').read_text())[1].split(',')))
 assert [(i,x) for i,x in enumerate(slots) if x!=-1]==list(zip((6,15,16,17,18),range(0,len(atlas),23912)))
+checked_asset('VEIL.DAT','veil_id.h','VEIL_HASH')
 route=checked_asset('ROUTE.DAT','route_id.h','ROUTE_HASH')
 points,faces,steps=unpack_from('<3i',route)
 assert 0<points<=16384 and 0<faces<=4096 and 0<steps<=3000000
