@@ -91,7 +91,7 @@ static int buildPacked(const Test *c){
 }
 static const char *pathNames[]={"base","triangles","reflections","rings","sprites","live","packed","interior","mirror","edges","compact","turbo",
     "indexed","batch","light","topology","materials","x87","quads","six","seven","sprint",
-    "core","thin","rim","fan","dense","lean","rush",NULL};
+    "core","thin","rim","fan","dense","lean","rush","trim","weld","swift",NULL};
 static const int pathModes[]={0,Vault::PARTIAL,Vault::MIRROR_MASK,Vault::RINGS,Vault::SPRITES,Vault::ALL_LIVE,Vault::ALL_LIVE|Vault::PACKED,Vault::ALL_LIVE|Vault::INTERIOR,Vault::ALL_LIVE|Vault::EMPTY_MIRROR,Vault::ALL_LIVE|Vault::INTERIOR|Vault::EDGE_PLANES,Vault::ALL_LIVE|Vault::COMPACT,Vault::TURBO,
     Vault::TURBO|Vault::POINTERS,Vault::TURBO|Vault::TRANSFORM,Vault::TURBO|Vault::LIGHTING,
     Vault::TURBO|Vault::TOPOLOGY,Vault::TURBO|Vault::MATERIALS,Vault::TURBO|Vault::X87,
@@ -100,5 +100,6 @@ static const int pathModes[]={0,Vault::PARTIAL,Vault::MIRROR_MASK,Vault::RINGS,V
     Vault::SPRINT,
     Vault::SPRINT|Vault::CORE,Vault::SPRINT|Vault::THIN,Vault::SPRINT|Vault::RIM,
     Vault::SPRINT|Vault::FAN,Vault::SPRINT|Vault::DENSE,Vault::SPRINT|Vault::RIM|Vault::FAN|Vault::DENSE,
-    Vault::SPRINT|Vault::LIVE_TESTS};
+    Vault::SPRINT|Vault::LIVE_TESTS,
+    Vault::LEAN|Vault::TRIM,Vault::LEAN|Vault::WELD,Vault::LEAN|Vault::SUBMISSION};
 static int pathIndex;

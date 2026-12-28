@@ -2,7 +2,10 @@
 enum LiveExperiment {
     SPRINT=TURBO|POINTERS|MATERIALS|X87|DIRECT_LIST,
     CORE=1<<17, THIN=1<<18, RIM=1<<19, FAN=1<<20, DENSE=1<<21,
-    LIVE_TESTS=CORE|THIN|RIM|FAN|DENSE
+    LIVE_TESTS=CORE|THIN|RIM|FAN|DENSE,
+    LEAN=SPRINT|RIM|FAN|DENSE,
+    TRIM=1<<22, WELD=1<<23,
+    SUBMISSION=TRIM|WELD
 };
 struct CrystalBound { float x,y,r2,z; };
 static CrystalBound core;

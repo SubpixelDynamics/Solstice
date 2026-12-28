@@ -4,12 +4,14 @@ struct Endpoint {
     V world,view;
     float x,y,z,w;
     int valid,clipped;
+    int shaded;
+    float red,green,blue,alpha;
 };
 static Endpoint rim[2][3];
 static int sharing,bank;
 static inline void endpoint(Endpoint &e,const V &p){
     if(e.valid&&e.world.x==p.x&&e.world.y==p.y&&e.world.z==p.z)return;
-    e.world=p;e.valid=1;
+    e.world=p;e.valid=1;e.shaded=0;
     camera87(p,e.view);e.clipped=pointClip(e.view);
     if(e.clipped)return;
     Point q;q.p=e.view;q.u=q.v=0;
@@ -56,4 +58,25 @@ static void denseQuad(const Surface &f){
         }
     }
     expandQuad(m,out);fastFaces++;
+}
+
+// The front of each ring has a single grayscale tint, unit UVs and no
+// lighting. Fully visible faces need only their fog and endpoint values.
+static int frontRing(unsigned col){
+    if(corners[0]->clipped||corners[1]->clipped||corners[2]->clipped||corners[3]->clipped)return 0;
+    if(count[24]+6>12288){overflow=1;return 1;}
+    C3D_VTCF *out=list[24]+count[24];
+    float tint=float(col&255);
+    for(int i=0;i<4;i++){
+        const Endpoint &e=*corners[i];
+        C3D_VTCF &v=out[i];
+        v.x=e.x;v.y=e.y;v.z=e.z;v.w=e.w;
+        v.s=(i==1||i==2)?e.w:0;
+        v.t=i>=2?e.w:0;
+        v.r=v.g=v.b=tint;
+        v.a=.74f*clamp((e.view.z-12.f)*(1.f/55.f));
+    }
+    for(i=0;i<4;i++)out[i].a=255.f*(1.f-out[i].a);
+    expandQuad(24,out);
+    return 1;
 }

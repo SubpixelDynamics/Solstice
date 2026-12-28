@@ -48,7 +48,10 @@ for name in ['accelerated','showcase']:
 assert plan('--diag replay --frames 72 --renderer accelerated')==plan('--renderer accelerated')
 assert plan('--tracebind --renderer accelerated --present blit')==plan('--renderer accelerated')
 assert plan('--renderer accelerated --checkpixels --frames 72')==plan('--renderer accelerated')
-invalid_paths=['--path','--path invalid','--path live','--renderer accelerated --path packed --frames 73',
+assert plan('--renderer accelerated --path turbo --selfcheck')==plan('--renderer accelerated')
+for diag in ('material','sync'):
+ assert plan('--renderer accelerated --path lean --diag '+diag)==plan('--renderer accelerated')
+invalid_paths=['--selfcheck','--renderer accelerated --selfcheck --checkpixels','--renderer accelerated --path lean --diag replay','--path','--path invalid','--path live','--renderer accelerated --path packed --frames 73',
                 '--renderer accelerated --path live --pvs geometry','--pvs','--pvs invalid','--checkpixels','--checkpixels --renderer accelerated --mode 320x240',
                 '--checkpixels --renderer accelerated --frames 99','--checkpixels --renderer showcase --diag cpu',
                 '--checkpixels --renderer showcase --pvs base','--present','--present skip','--present flip --opt blit','--tracebind --diag prepare','--batch 49','--target 50','--zclear','--zclear invalid','--diag prepare --capture','--diag replay','--diag nopvs','--renderer accelerated --diag replay --frames 73','--diag live --renderer hybrid']

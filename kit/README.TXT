@@ -1,7 +1,19 @@
 SOLSTICE   /   BENCHMARK EDITION   1.9
 Five flights  |  Windows 98  |  ATI3DCIF  |  DirectDraw
 
-LOCAL DEVELOPMENT BUILD   /   LIVE5.BAT
+LOCAL DEVELOPMENT BUILD   /   SUBMIT.BAT AND RECHECK.BAT
+
+Run SUBMIT.BAT to compare Lean against Trim (fewer state changes),
+Weld (shared ring lighting and faster ring fronts) and Swift (both).
+The last two flights profile Lean by material and with pass boundaries.
+Run RECHECK.BAT for Base/Base and Turbo/Turbo repeatability checks,
+then independent timings of Base, Turbo, Indexed, x87, Sprint, Lean
+and Swift. These independent timings do not certify image accuracy.
+Both batches continue after errors. Keep LOGS and the matching .TXT.
+The short test covers the entire camera route in only 72 frames.
+Use --frames 630 for smoother motion at the same measured FPS.
+
+LIVE5.BAT
 
 Run LIVE5.BAT for eight 72-frame Accelerated flights, three trials each.
 Use a fresh folder. Keep LOGS and CURRENT.TXT if anything stops.

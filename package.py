@@ -56,6 +56,19 @@ accel=base17+'accelerated'
 suite17('PATHS',['BENCH.EXE --profile --frames 72 --renderer accelerated --present blit --path '+mode+
  (' --checkpixels' if mode!='base' else '')+(' --capture' if mode in ('base','live','packed') else '')
  for mode in ['base','triangles','reflections','rings','sprites','live','packed']])
+# Independent processes keep running after an image check fails. Record
+# errors separately so a later successful flight cannot hide them.
+def collect(name, commands):
+ lines=['@echo off','if not exist BENCH.EXE goto end','echo Flight failures > '+name+'.TXT']
+ for i,cmd in enumerate(commands,1):
+  lines+=['echo Flight %d of %d'%(i,len(commands)),cmd,'if errorlevel 1 echo Flight %d failed >> %s.TXT'%(i,name)]
+ save(name+'.BAT','\n'.join(lines+[':end','']))
+short='BENCH.EXE --renderer accelerated --present blit --frames 72 --profile --path '
+collect('SUBMIT',[short+mode+' --repeats 3'+(' --capture' if mode in ('lean','swift') else '')+
+ (' --checkpixels' if mode!='lean' else '') for mode in ('lean','trim','weld','swift')]+
+ [short+'lean --diag '+d for d in ('material','sync')])
+collect('RECHECK',[short+mode+' --selfcheck' for mode in ('base','turbo')]+
+ [short+mode+' --repeats 3' for mode in ('base','turbo','indexed','x87','sprint','lean','swift')])
 suite17('LIVE5',['BENCH.EXE --renderer accelerated --present blit --frames 72 --profile --path '+mode+
  ' --repeats 3'+(' --capture' if mode in ('sprint','lean','rush') else '')+(' --checkpixels' if mode!='sprint' else '')
  for mode in ['sprint','core','thin','rim','fan','dense','lean','rush']])
@@ -88,7 +101,7 @@ for i,size in enumerate(['640x480','512x384','400x300']):
  lines += [accel+' --mode '+size+' --target 20','if errorlevel 5 goto end','if errorlevel 4 goto next'+str(i),'if errorlevel 1 goto end','BENCH.EXE --demo --profile --renderer accelerated --range classic --mode '+size,'goto end',':next'+str(i)]
 lines += ['BENCH.EXE --demo --profile --renderer accelerated --range classic --mode 320x240',':end','']
 save('AUTO17.BAT','\n'.join(lines))
-files=['LIVE5.BAT','TEST19.BAT','SPRINT.BAT','SEVEN.BAT','CLIP.BAT','PATHS.BAT','CULL.BAT','BIND.BAT','TEST18.BAT','ROUTE.DAT','VAULT17.DAT','ACCEL.BAT','SHOWCASE.BAT','FOUR17.BAT','TEST17.BAT','TL17.BAT','MESH17.BAT','AUTO17.BAT','PRELIT.DAT','SINGLE.BAT','HYBRID.BAT','ORIGINAL.BAT','PAIR.BAT','TEST16.BAT','LEAN.BAT','TESTALL.BAT','FAST.BAT','BENCH.EXE' ,'QUALITY.DAT','CITY.DAT','CITY.BAT','JUNGLE.BAT','JUNGLE.DAT','SKY.BAT','DEEP.BAT','SKY.DAT','DEEP.DAT','README.TXT','FOUR.BAT','EIGHT.BAT','DUAL.BAT','RGB.BAT']
+files=['RECHECK.BAT','SUBMIT.BAT','LIVE5.BAT','TEST19.BAT','SPRINT.BAT','SEVEN.BAT','CLIP.BAT','PATHS.BAT','CULL.BAT','BIND.BAT','TEST18.BAT','ROUTE.DAT','VAULT17.DAT','ACCEL.BAT','SHOWCASE.BAT','FOUR17.BAT','TEST17.BAT','TL17.BAT','MESH17.BAT','AUTO17.BAT','PRELIT.DAT','SINGLE.BAT','HYBRID.BAT','ORIGINAL.BAT','PAIR.BAT','TEST16.BAT','LEAN.BAT','TESTALL.BAT','FAST.BAT','BENCH.EXE' ,'QUALITY.DAT','CITY.DAT','CITY.BAT','JUNGLE.BAT','JUNGLE.DAT','SKY.BAT','DEEP.BAT','SKY.DAT','DEEP.DAT','README.TXT','FOUR.BAT','EIGHT.BAT','DUAL.BAT','RGB.BAT']
 # Keep DOS command lines under the Windows 98 shell limit.
 batch=(kit/'TESTALL.BAT').read_bytes()
 assert len(batch.splitlines())==71 and batch.count(b'\r\n')==71

@@ -487,6 +487,7 @@ static void quad(C3D_VTCF *v,float x,float y,float right,float bottom,float z,un
         v[i].s=u*v[i].w;v[i].t=t*v[i].w;v[i].r=(float)((rgb>>16)&255);v[i].g=(float)((rgb>>8)&255);v[i].b=(float)(rgb&255);v[i].a=alpha;
     }v[5]=v[3];v[4]=v[2];v[3]=v[0];
 }
+static int trimSetup();
 static int baseState(const Test *c,Texture *t)
 {
     C3D_COLOR fog;SET_CIF_COLOR(fog,32,64,192,c->id==459||c->id==617?255:c->id==458||c->id==190?128:0);
@@ -494,9 +495,10 @@ static int baseState(const Test *c,Texture *t)
        !val(C3D_ERS_TMAP_EN,t!=NULL)||!val(C3D_ERS_ALPHA_SRC,C3D_EASRC_ONE)||!val(C3D_ERS_ALPHA_DST,C3D_EADST_ZERO)||
        !val(C3D_ERS_Z_MODE,c->depth?C3D_EZMODE_TESTON_WRITEZ:C3D_EZMODE_OFF))return 0;
     if(c->depth && !val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_LEQUAL))return 0;
-    if(dev.info.u32CIFCaps1&C3D_CAPS1_FOG){if(!state(C3D_ERS_FG_CLR,&fog)||!val(C3D_ERS_FOG_EN,c->id==616||c->id==617))return 0;}
+    int trim=trimSetup();
+    if(!trim&&(dev.info.u32CIFCaps1&C3D_CAPS1_FOG)){if(!state(C3D_ERS_FG_CLR,&fog)||!val(C3D_ERS_FOG_EN,c->id==616||c->id==617))return 0;}
     if(c->dither>=0 && !val(C3D_ERS_DITHER_EN,c->dither))return 0;
-    if(t && (!state(C3D_ERS_TMAP_SELECT,&t->handle)||!val(C3D_ERS_TMAP_FILTER,c->filter)||!val(C3D_ERS_TMAP_LIGHT,c->light)||
+    if(t && ((!trim&&!state(C3D_ERS_TMAP_SELECT,&t->handle))||!val(C3D_ERS_TMAP_FILTER,c->filter)||!val(C3D_ERS_TMAP_LIGHT,c->light)||
        !val(C3D_ERS_TMAP_TEXOP,c->texop)||!val(C3D_ERS_TMAP_PERSP_COR,c->perspective)))return 0;
     if(c->blend){unsigned src=1,dst=1;
         if(c->blend==1){src=4;dst=5;}if(c->blend==2){src=2;dst=0;}if(c->blend==4)src=4;
@@ -908,7 +910,10 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
             q[i].p=cv->p;clipAnd=(unsigned char)(clipAnd&cv->clip);clipOr=(unsigned char)(clipOr|cv->clip);
         }
         if(clipAnd)return;
-    }else if(reuse)sharedRing(m,a,b,c,d,q);
+    }else if(reuse){
+        sharedRing(m,a,b,c,d,q);
+        if(m==24&&(pathFlags&WELD)&&frontRing(col))return;
+    }
     else{
     q[0].p=camera(a);q[1].p=camera(b);q[2].p=camera(c);q[3].p=camera(d);
     }
@@ -1008,9 +1013,16 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     float invUs=lm?1.0f/us:0.0f,invVs=lm?1.0f/vs:0.0f;
     for(i=0;i<n;++i){
         C3D_VTCF &v=proj[i];V p=q[i].p;float w=1.0f/p.z;
+        int weld=reuse&&intact&&m==1&&(pathFlags&WELD);
         if(reuse&&intact){
             const Endpoint &e=*corners[i];
             v.x=e.x;v.y=e.y;v.z=e.z;v.w=e.w;v.s=q[i].u*e.w;v.t=q[i].v*e.w;
+            // Side faces share one tint. Reuse only a matching unclipped
+            // endpoint after the original x87 colour stores have rounded.
+            if(weld&&e.shaded){
+                v.r=e.red;v.g=e.green;v.b=e.blue;v.a=e.alpha;
+                continue;
+            }
         }else if(!cpu)project(v,p,w,q[i]);
         float fade=.74f*clamp((p.z-12.0f)*(1.0f/55.0f));
         v.r=red;v.g=green;v.b=blue;
@@ -1046,6 +1058,10 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
             if(mirror){v.r*=1.6f;v.g*=.99f;v.b*=.85f;}
         }
         v.a=m==5?(choice[REFLECT]?(city==4?126.f:city?144.f:126.0f):232.0f):m==13?(city?205.f:78.0f):255.0f*(1.0f-fade);
+        if(weld){
+            Endpoint &e=*corners[i];
+            e.red=v.r;e.green=v.g;e.blue=v.b;e.alpha=v.a;e.shaded=1;
+        }
     }
     if(cpu)cpuPart(5);
 #ifdef ROUTE_COMPILER
@@ -1856,7 +1872,10 @@ static int render(const Test *,float time){
         if(pathFlags&DIRECT_LIST){
             for(int j=0;j<n;j+=batchSize){
                 if(recording)recording->calls++;
-                C3D_EC ec=api.RenderPrimList(refs[m]+j,min(n-j,batchSize));
+                int size=min(n-j,batchSize);
+                double start=currentMaterial?nowMS():0.;
+                C3D_EC ec=api.RenderPrimList(refs[m]+j,size);
+                if(currentMaterial)measureDraw(refs[m]+j,size,nowMS()-start);
                 if(ec)return error("direct RenderPrimList",ec);
             }
             tris+=n/3;continue;
@@ -2007,6 +2026,9 @@ static void restoreProjection(int i){
         Vault::count[j]=r.n[j];memcpy(Vault::list[j],p,r.n[j]*sizeof(*p));p+=r.n[j];
     }
 }
+// Late-sky paths bind their first texture, fog colour and enable before
+// the first primitive. Avoid temporary bindings that have no consumers.
+static int trimSetup(){return Vault::pathFlags&Vault::TRIM;}
 #include "packed.h"
 #include "compare.h"
 static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *status)
@@ -2065,7 +2087,7 @@ static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *statu
         if(!baseState(c,pool+slot))goto fail;t.setup+=nowMS()-before;
         before=nowMS();if(!beginRender())goto fail;t.begin+=nowMS()-before;
         before=nowMS();
-        if(c->fog&&c->id!=616&&c->id!=617&&!val(C3D_ERS_FOG_EN,1))goto fail;
+        if(!trimSetup()&&c->fog&&c->id!=616&&c->id!=617&&!val(C3D_ERS_FOG_EN,1))goto fail;
         if(c->scene==2){
             float time=trial==-2?(frame+.4f)/8.0f:trial<0?0.0f:(float)frame/(frames>1?frames-1:1);
             markStage(3);if(!Vault::render(c,time))goto fail;markStage(8);
@@ -2351,8 +2373,9 @@ static void usage(void){
     puts("--profile");
     puts("--tracebind");
     puts("--checkpixels");
+    puts("--selfcheck");
     puts("--pvs base geometry particles both");
-    puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo indexed batch light topology materials x87 quads six seven sprint core thin rim fan dense lean rush");
+    puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo indexed batch light topology materials x87 quads six seven sprint core thin rim fan dense lean rush trim weld swift");
     puts("--present flip blit");
     puts("--diag off sync material cpu prepare flat opaque noz nopvs live tl mesh earlysky");
     puts("--target 20 30");
@@ -2402,7 +2425,8 @@ int main(int argc,char **argv)
             else return 2;
             continue;
         }
-        if(!strcmp(argv[i],"--checkpixels")){checkPixels=1;continue;}
+        if(!strcmp(argv[i],"--checkpixels")){if(selfCheck)return 2;checkPixels=1;continue;}
+        if(!strcmp(argv[i],"--selfcheck")){if(checkPixels)return 2;selfCheck=checkPixels=1;continue;}
         if(!strcmp(argv[i],"--path")){
             if(++i==argc)return 2;
             for(pathIndex=0;pathNames[pathIndex]&&stricmp(argv[i],pathNames[pathIndex]);pathIndex++);
@@ -2471,7 +2495,8 @@ int main(int argc,char **argv)
     if(diagnostic)profiling=1;
     plan();presentAll=1;
     if(Vault::pathFlags&Vault::QUADS)checkPixels=1;
-    if(pathIndex&&(!advanced()||diagnostic||adaptive||Vault::visibility!=3||
+    int measureLean=!strcmp(pathNames[pathIndex],"lean")&&(diagnostic==SYNC_PASS||diagnostic==MATERIALS);
+    if(pathIndex&&(!advanced()||(diagnostic&&!measureLean)||adaptive||Vault::visibility!=3||
        width!=640||height!=480||choice[GEOM]!=2||(frames!=72&&frames!=630)))return 2;
     if(checkPixels&&(!advanced()||diagnostic||!Vault::visibility||width!=640||height!=480||
                      choice[GEOM]!=2||(frames!=72&&frames!=630)))return 2;

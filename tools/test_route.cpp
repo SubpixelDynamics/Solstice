@@ -184,19 +184,19 @@ static int checkRoute(){
             }
             // The pointer-resolved Sprint reference matched baseline above.
             // Expand the new paths only in this audit, after preparation.
-            const int live[]={RIM,FAN,DENSE,RIM|FAN|DENSE,CORE,THIN,LIVE_TESTS};
-            for(int v=0;v<7;v++){
+            const int live[]={RIM,FAN,DENSE,RIM|FAN|DENSE,RIM|FAN|DENSE|SUBMISSION,CORE,THIN,LIVE_TESTS};
+            for(int v=0;v<8;v++){
                 pathFlags=SPRINT|live[v];
                 if(!prepare(cases,time))return 35;
                 for(m=0;m<28;m++){
                     static C3D_VTCF expanded[12288];
                     for(int q=0;q<count[m];q++)expanded[q]=*logicalVertex(m,q);
-                    if(v<4){
+                    if(v<5){
                         if(count[m]!=counts[m]||memcmp(expanded,baseline[m],sizeof(*expanded)*count[m]))return 36;
                     }else memcpy(list[m],expanded,sizeof(*expanded)*count[m]);
                 }
-                if(v>=4){
-                    if(v==6){
+                if(v>=5){
+                    if(v==7){
                         raster();
                         if(memcmp(reference,depth,sizeof(depth)))return 37;
                     }
