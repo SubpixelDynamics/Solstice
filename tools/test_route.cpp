@@ -253,6 +253,23 @@ static int checkRoute(){
                 if(memcmp(reference,depth,sizeof(depth)))return 41;
                 raster(1);
                 omittedStatic=oldStatic;omittedFX=oldFX;
+                // Pulse may only change how the current view is built.
+                // Compare every CIF vertex, including UVs, colour and fog.
+                for(m=0;m<28;m++){
+                    counts[m]=count[m];
+                    memcpy(baseline[m],list[m],sizeof(*list[m])*count[m]);
+                }
+                pathFlags=DAWN|VEIL|PULSE;
+                if(!prepare(cases,time)||veilFallback[k])return 44;
+                for(m=0;m<28;m++){
+                    if(count[m]!=counts[m])return 45;
+                    for(int j=0;j<count[m];j++){
+                        if(memcmp(logicalVertex(m,j),baseline[m]+j,sizeof(C3D_VTCF))){
+                            printf("Pulse mismatch range=%d view=%d material=%d vertex=%d\n",extended,k,m,j);
+                            return 46;
+                        }
+                    }
+                }
             }
             pathFlags=0;
         }

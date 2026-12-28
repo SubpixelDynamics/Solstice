@@ -61,7 +61,9 @@ struct Cached {
 static Cached transformed[16384];
 static float flickerC,flickerS;
 #include "seven.h"
+#include "pulse.h"
 static inline unsigned char pointClip(const V &p){
+    if((pathFlags&PULSE)&&safeInterior(p))return 0;
     return (unsigned char)((p.z-.55f<0)|
         ((p.z*320.0f-p.x*382.0f<0)<<1)|
         ((p.z*320.0f+p.x*382.0f<0)<<2)|
@@ -79,7 +81,7 @@ template<int interior> static inline const Cached *cachedIndex(int i){
         if(!c){
             Point q;q.p=out.p;q.u=0.0f;q.v=0.0f;
             C3D_VTCF pv;
-            project(pv,out.p,1.0f/out.p.z,q);
+            if(pathFlags&PULSE)insideProjection(pv,out.p,1.f/out.p.z);else project(pv,out.p,1.0f/out.p.z,q);
             out.sx=pv.x;out.sy=pv.y;out.sz=pv.z;out.hw=pv.w;
             out.alpha=255.0f*(1.0f-.74f*clamp((out.p.z-12.0f)*(1.0f/55.0f)));
         }

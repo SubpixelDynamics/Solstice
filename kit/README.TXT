@@ -1,6 +1,14 @@
 SOLSTICE   /   BENCHMARK EDITION   1.10
 Five flights  |  Windows 98  |  ATI3DCIF  |  DirectDraw
 
+PULSE   /   LIVE GEOMETRY PREPARATION   /   DEVELOPMENT BUILD
+
+Extract all files to a fresh folder. Run FLYPULSE.BAT for 630 frames.
+PULSE.BAT times Veil and Pulse for three short trials each with captures,
+checks Veil against itself, then compares Pulse against Veil. It continues
+after failures. Return PULSE.TXT and every new LOGS folder.
+Use the same settings as Veil. Keep ROUTE.DAT and VEIL.DAT with BENCH.EXE.
+
 VEIL   /   OPAQUE AND WATER VISIBILITY   /   DEVELOPMENT BUILD
 
 Extract the entire ZIP to a fresh folder. Keep VEIL.DAT with BENCH.EXE.

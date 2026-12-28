@@ -740,6 +740,9 @@ static void project(C3D_VTCF &v,V p,float w,const Point &q){
 static float emission=1;
 static int fastFaces,fallbackFaces;
 static inline void expandQuad(int m,C3D_VTCF *projFast){
+    if((pathFlags&PULSE)&&!partialFan){
+        if(emitFullQuad(m,projFast))return;
+    }
     float eps=.45f*(width*height/307200.0f);
     if(!partialFan&&(pathFlags&CORE)&&m!=10&&behindCore(projFast,4)){culled++;return;}
     int mask=0;
@@ -872,13 +875,15 @@ template<int interior> static int emitCachedFace(const Surface &f){
 #include "rim.h"
 struct RingQuad {V a,b,c,d;unsigned color;};
 static RingQuad *ringWrite;
-static int smallSprite(V,V,V,V,float,unsigned,float);
+static int smallSprite(const V&,const V&,const V&,const V&,float,unsigned,float);
+static Point spriteView[4];
 static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs=1,float du=0,float dv=0){
 #ifdef ROUTE_COMPILER
     if(compiling){recordFace(m,a,b,c,d,col,us,vs,du,dv);return;}
     if(bakingMirror){bakeReflection(m,a,b,c,d,col,us,vs,du,dv);return;}
 #else
-    if(m==6&&(pathFlags&SPRITES)&&emission==1&&smallSprite(a,b,c,d,us,col,du))return;
+    int projectedSprite=m==6&&(pathFlags&SPRITES)&&emission==1;
+    if(projectedSprite&&smallSprite(a,b,c,d,us,col,du))return;
     if(ringWrite){
         ringWrite->a=a;ringWrite->b=b;ringWrite->c=c;ringWrite->d=d;
         ringWrite->color=col;ringWrite++;
@@ -890,7 +895,16 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     }
 #endif
     FaceClock timer(batchFace!=NULL);
-    if(renderer&&mirror&&(outsideWater(a)&outsideWater(b)&outsideWater(c)&outsideWater(d))){culled++;return;}
+    if(renderer&&mirror){
+        if(!(pathFlags&PULSE)){
+            if(outsideWater(a)&outsideWater(b)&outsideWater(c)&outsideWater(d)){culled++;return;}
+        }else{
+            int outside=outsideWater(a);
+            if(outside)outside&=outsideWater(b);
+            if(outside)outside&=outsideWater(c);
+            if(outside&&(outside&outsideWater(d))){culled++;return;}
+        }
+    }
     if(renderer==4&&!mirror){
         if(m==2)m=a.x<0?15:16;
         if(m==3&&a.y<.12f&&us==2)m=a.x<0?17:18;
@@ -913,12 +927,24 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
             q[i].p=cv->p;clipAnd=(unsigned char)(clipAnd&cv->clip);clipOr=(unsigned char)(clipOr|cv->clip);
         }
         if(clipAnd)return;
-    }else if(reuse){
+    }
+#ifndef ROUTE_COMPILER
+    else if(projectedSprite&&(pathFlags&PULSE)){
+        for(i=0;i<4;i++)q[i].p=spriteView[i].p;
+    }
+#endif
+    else if(reuse){
         sharedRing(m,a,b,c,d,q);
         if(m==24&&(pathFlags&WELD)&&frontRing(col))return;
+        if(m==1&&(pathFlags&PULSE)&&sideRing())return;
     }
     else{
-    q[0].p=camera(a);q[1].p=camera(b);q[2].p=camera(c);q[3].p=camera(d);
+    if(pathFlags&PULSE){
+        if(mirror){a.y=-a.y;b.y=-b.y;c.y=-c.y;d.y=-d.y;}
+        camera87(a,q[0].p);camera87(b,q[1].p);camera87(c,q[2].p);camera87(d,q[3].p);
+    }else{
+        q[0].p=camera(a);q[1].p=camera(b);q[2].p=camera(c);q[3].p=camera(d);
+    }
     }
     if(cpu)cpuPart(2);
     if(q[0].p.z<.55f&&q[1].p.z<.55f&&q[2].p.z<.55f&&q[3].p.z<.55f)return;
@@ -934,6 +960,11 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
             o.u=left.u+(right.u-left.u)*f;o.v=left.v+(right.v-left.v)*f;
         }
         q=tmp[1];n=8;clipOr=31;
+        if(pathFlags&PULSE){
+            // A convex combination stays inside the outer frustum.
+            for(int j=0;j<4&&safeInterior(tmp[0][j].p);j++){}
+            if(j==4)clipOr=0;
+        }
     }
     // The lily-pad fan uses a repeated fourth vertex.
     if(extended&&city==4&&m==3&&a.x==d.x&&a.y==d.y&&a.z==d.z)n=3;
@@ -1026,6 +1057,9 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
                 v.r=e.red;v.g=e.green;v.b=e.blue;v.a=e.alpha;
                 continue;
             }
+        }else if((pathFlags&PULSE)&&intact){
+            insideProjection(v,p,w);
+            v.s=q[i].u*v.w;v.t=q[i].v*v.w;
         }else if(!cpu)project(v,p,w,q[i]);
         float fade=.74f*clamp((p.z-12.0f)*(1.0f/55.0f));
         v.r=red;v.g=green;v.b=blue;
@@ -1131,8 +1165,8 @@ static float atlasEnd(float lo,float span){
     }
     return result;
 }
-static int smallSprite(V a0,V a1,V a2,V a3,float uv,unsigned col,float offset){
-    Point q[4];
+static int smallSprite(const V &a0,const V &a1,const V &a2,const V &a3,float uv,unsigned col,float offset){
+    Point tmp[4],*q=(pathFlags&PULSE)?spriteView:tmp;
     if(pathFlags&DIRECT_LIST){
         camera87(a0,q[0].p);camera87(a1,q[1].p);
         camera87(a2,q[2].p);camera87(a3,q[3].p);
@@ -1150,7 +1184,10 @@ static int smallSprite(V a0,V a1,V a2,V a3,float uv,unsigned col,float offset){
     C3D_VTCF *out=list[6]+count[6];
     for(i=0;i<4;i++){
         C3D_VTCF &v=out[i];V a=q[i].p;
-        project(v,a,1.f/a.z,q[i]);
+        if(pathFlags&PULSE){
+            insideProjection(v,a,1.f/a.z);
+            v.s=q[i].u*v.w;v.t=q[i].v*v.w;
+        }else project(v,a,1.f/a.z,q[i]);
         v.r=float((col>>16)&255);v.g=float((col>>8)&255);v.b=float(col&255);
         v.a=.74f*clamp((a.z-12.f)*(1.f/55.f));
     }
@@ -1194,11 +1231,15 @@ static void glow(V p,float w,float h,unsigned col){
 #endif
     if(!renderer){sprite(p,w,h,col);return;}
     if(!rich||mirror)return;
+    // A merge requires |dz| <= .2*w. Leave slack for rounding.
+    float gap=.25f*w;
     for(int j=haloCount-1;j>=0&&j>=haloCount-12;j--){
         Halo &b=halos[j];
         // A merge requires distance <= 0.2*w. A full-width depth gap
         // alone excludes a lamp without evaluating the other components.
-        if((pathFlags&DIRECT_LIST)&&fabs(b.p.z-p.z)>w)continue;
+        if(pathFlags&PULSE){
+            if(magnitude(b.p.z-p.z)>magnitude(gap))continue;
+        }else if((pathFlags&DIRECT_LIST)&&fabs(b.p.z-p.z)>w)continue;
         if(fabs(b.w-w)>.28f*w||fabs(b.h-h)>.28f*h)continue;
         V delta=p-b.p;
         if(delta.x*delta.x+delta.y*delta.y+delta.z*delta.z>.04f*w*w)continue;
@@ -1480,7 +1521,8 @@ static void cachedWorld(){
         const Surface &f=route.face[code&FACE_ID];
         const V &a=route.point[f.index[0]].world,&b=route.point[f.index[1]].world;
         if((pathFlags&DENSE)&&(code&INSIDE)&&!(code&8192)&&f.material<=9){
-            denseQuad(f);continue;
+            if(pathFlags&PULSE)pulseQuad(code&FACE_ID);else denseQuad(f);
+            continue;
         }
         switch(f.material){
             case 50:glow(a,b.x,b.y,f.tint);break;
@@ -2416,7 +2458,7 @@ static void usage(void){
     for(int f=1;fillNames[f];f++)printf(" %s",fillNames[f]);
     puts("");
     puts("--pvs base geometry particles both");
-    puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo indexed batch light topology materials x87 quads six seven sprint core thin rim fan dense lean rush trim weld swift dawn stone tide veil");
+    puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo indexed batch light topology materials x87 quads six seven sprint core thin rim fan dense lean rush trim weld swift dawn stone tide veil pulse");
     puts("--present flip blit");
     puts("--diag off sync material cpu prepare flat opaque noz nopvs live tl mesh earlysky");
     puts("--target 20 30");

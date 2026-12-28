@@ -47,6 +47,7 @@ static int compareViews(const Test *c){
     if(!ref)return error("pixel reference",0);
     int path=Vault::pathFlags,mode=Vault::visibility,saved=0,total=0,done=0;
     int againstTurbo=path&Vault::EXPERIMENTS;
+    int pulse=path&Vault::PULSE;
     int veil=path&Vault::VEIL;
     int dawn=path&Vault::SKY_SPANS;
     int lean=path&Vault::SUBMISSION;
@@ -55,6 +56,7 @@ static int compareViews(const Test *c){
     Vault::fullRejects=Vault::splitWalls=Vault::childRejects=0;
     absoluteError=0;peakError=0;
     if(selfCheck)note("PIXEL_REFERENCE self");
+    else if(pulse)note("PIXEL_REFERENCE veil");
     else if(veil)note("PIXEL_REFERENCE dawn");
     else if(fillCase||dawn)note("PIXEL_REFERENCE swift");
     else if(againstTurbo)note("PIXEL_REFERENCE %s",lean?"lean":sprint?"sprint":"turbo");
@@ -65,7 +67,7 @@ static int compareViews(const Test *c){
         float time=i>=frames?(i-frames+.4f)/8.f:(float)i/(frames-1);
         int changes=0;
         fill=selfCheck?fillCase:0;
-        Vault::pathFlags=(selfCheck||fillCase)?path:veil?Vault::DAWN:dawn?Vault::SWIFT:lean?Vault::LEAN:sprint?Vault::SPRINT:againstTurbo?Vault::TURBO:0;
+        Vault::pathFlags=(selfCheck||fillCase)?path:pulse?(Vault::DAWN|Vault::VEIL):veil?Vault::DAWN:dawn?Vault::SWIFT:lean?Vault::LEAN:sprint?Vault::SPRINT:againstTurbo?Vault::TURBO:0;
         Vault::visibility=(selfCheck||path)?mode:0;
         if(!checkView(c,index,time,ref,0,changes,saved))break;
         fill=fillCase;Vault::pathFlags=path;Vault::visibility=mode;
