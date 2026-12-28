@@ -8,9 +8,15 @@ Solstice is a standalone ATI3DCIF benchmark for the ATI Rage Pro. Five fixed 630
 
 ![Neon Rain at 640x480, captured in Windows 98 on an emulated 4 MB Rage Pro](docs/neon-rain.png)
 
-## Sun Vault 1.9
+## Sun Vault 1.10
 
-**Start with TEST19.BAT** in a fresh, writable Windows 98 folder. The four short flights compare Turbo, indexed triangles, x87 transforms and Sprint at 640x480x16. Each flight runs three timed trials. The last three also check all 72 camera positions and eight capture views against Turbo before timing. Keep the benchmark focused until it finishes.
+Run **TEST110.BAT** in a fresh writable Win98 folder with 128 MB free. The 41 flights investigate opaque ordering, sprite coverage, wall subdivision, filtering and perspective, buffer traffic and repeatability. Each returned error is recorded before the next process starts. A hung driver can still block progress.
+
+Zip **LOGS** and **TEST110.TXT**. On a modern host run `python tools/rank110.py results.zip` or use the bundled `RANK110.PY`. The [1.10 guide](FILL110.md) explains how the two rankings handle noisy hardware, altered images, failed runs and diagnostics.
+
+## Earlier Sun Vault 1.9 suite
+
+**Run TEST19.BAT** in a fresh, writable Windows 98 folder. The four short flights compare Turbo, indexed triangles, x87 transforms and Sprint at 640x480x16. Each flight runs three timed trials. The last three also check all 72 camera positions and eight capture views against Turbo before timing. Keep the benchmark focused until it finishes.
 
 Please send the **LOGS** directory including captures, CPU and clock, card, bus, video memory, driver and refresh rate. Include CURRENT.TXT and LASTRUN.TXT if a flight stops. Review machine details before uploading. On the host, use `python tools/report_paths.py LOGS > paths.csv`.
 

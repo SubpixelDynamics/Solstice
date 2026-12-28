@@ -15,7 +15,7 @@
 #include <float.h>
 #include "model.h"
 
-#define VERSION "solbench-1.9"
+#define VERSION "solbench-1.10"
 #include "../build/identity.h"
 #ifdef PROBE_MOCK
 #define ATI_DLL "probemock.dll"
@@ -61,6 +61,7 @@ static void markStage(int stage){
     }
 }
 #include "diagnostics.h"
+#include "fillnames.h"
 static LONG lastError;
 static int error(const char *where,LONG code)
 {
@@ -258,6 +259,7 @@ static int cpuClears,lockedClears,asyncClears;
 static int depthClear(int method)
 {
     DDSURFACEDESC d;DDBLTFX fx;HRESULT hr;unsigned bytes;
+    if(fill==F_CPUCLEAR)method=1;
     if(!dev.z){
         memset(&d,0,sizeof(d));d.dwSize=sizeof(d);d.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT|DDSD_ZBUFFERBITDEPTH;
         d.dwWidth=width;d.dwHeight=height;d.dwZBufferBitDepth=16;d.ddsCaps.dwCaps=DDSCAPS_ZBUFFER|DDSCAPS_VIDEOMEMORY;
@@ -268,7 +270,7 @@ static int depthClear(int method)
         memset(&fx,0,sizeof(fx));fx.dwSize=sizeof(fx);fx.dwFillDepth=65535;
         hr=dev.z->lpVtbl->Blt(dev.z,NULL,NULL,NULL,DDBLT_DEPTHFILL|DDBLT_WAIT,&fx);
         if(hr!=DD_OK)return error("depth DDraw fill (no fallback)",hr);
-        if(!syncZClear&&dev.zVerified&&dev.zPitch==dev.pitch){
+        if(!syncZClear&&fill!=F_LOCKTEST&&fill!=F_LOCKCLEAR&&dev.zVerified&&dev.zPitch==dev.pitch){
             asyncClears++;
             return state(C3D_ERS_SURF_Z_PTR,&dev.zPtr)&&val(C3D_ERS_SURF_Z_PITCH,dev.pitch);
         }
@@ -497,9 +499,10 @@ static int baseState(const Test *c,Texture *t)
     if(c->depth && !val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_LEQUAL))return 0;
     int trim=trimSetup();
     if(!trim&&(dev.info.u32CIFCaps1&C3D_CAPS1_FOG)){if(!state(C3D_ERS_FG_CLR,&fog)||!val(C3D_ERS_FOG_EN,c->id==616||c->id==617))return 0;}
+    if((fillCase==F_NODITHER||fillCase==F_NODITHERTEST)&&!val(C3D_ERS_DITHER_EN,fill==F_OFF))return 0;
     if(c->dither>=0 && !val(C3D_ERS_DITHER_EN,c->dither))return 0;
-    if(t && ((!trim&&!state(C3D_ERS_TMAP_SELECT,&t->handle))||!val(C3D_ERS_TMAP_FILTER,c->filter)||!val(C3D_ERS_TMAP_LIGHT,c->light)||
-       !val(C3D_ERS_TMAP_TEXOP,c->texop)||!val(C3D_ERS_TMAP_PERSP_COR,c->perspective)))return 0;
+    if(t && ((!trim&&!state(C3D_ERS_TMAP_SELECT,&t->handle))||!val(C3D_ERS_TMAP_FILTER,fill?fillFilter():c->filter)||!val(C3D_ERS_TMAP_LIGHT,c->light)||
+       !val(C3D_ERS_TMAP_TEXOP,c->texop)||!val(C3D_ERS_TMAP_PERSP_COR,fill?fillPerspective():c->perspective)))return 0;
     if(c->blend){unsigned src=1,dst=1;
         if(c->blend==1){src=4;dst=5;}if(c->blend==2){src=2;dst=0;}if(c->blend==4)src=4;
         if(!val(C3D_ERS_ALPHA_SRC,src)||!val(C3D_ERS_ALPHA_DST,dst))return 0;
@@ -923,7 +926,7 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     q[0].v=q[1].v=dv;q[2].v=q[3].v=dv+vs;
     // Clip large billboards as octagons. Interpolate UVs on the original
     // edges so the central highlight stays the same size.
-    if(renderer&&m==6&&us<(advanced()?.4375f:1.f)&&q[0].p.z>.55f&&(q[1].p.x-q[0].p.x)>q[0].p.z*.12f){
+    if(renderer&&m==6&&us<(advanced()?.4375f:1.f)&&q[0].p.z>.55f&&(q[1].p.x-q[0].p.x)>q[0].p.z*(fill==F_CORNERS?.04f:.12f)){
         for(i=0;i<8;i++){
             Point &left=q[i/2],&right=q[(i/2+1)%4],&o=tmp[1][i];
             float f=(i&1)?.74f:.26f;
@@ -1137,7 +1140,8 @@ static int smallSprite(V a0,V a1,V a2,V a3,float uv,unsigned col,float offset){
         q[0].p=camera(a0);q[1].p=camera(a1);
         q[2].p=camera(a2);q[3].p=camera(a3);
     }
-    if(q[1].p.x-q[0].p.x>q[0].p.z*.12f)return 0;
+    if(fill==F_REJECT&&(pointClip(q[0].p)&pointClip(q[1].p)&pointClip(q[2].p)&pointClip(q[3].p)))return 1;
+    if(q[1].p.x-q[0].p.x>q[0].p.z*(fill==F_CORNERS?.04f:.12f))return 0;
     for(int i=0;i<4;i++)if(pointClip(q[i].p))return 0;
     if(count[6]+6>12288){overflow=1;return 1;}
     float lo=.03125f+offset*.4375f,scale=uv*.4375f;
@@ -1169,6 +1173,20 @@ static void sprite(V p,float w,float h,unsigned col){
         if(z>20&&w<z*.004f){uv=0;col=dimRGB(col,.48f);}
     }else if(tune&GLOW){uv=.69f;w*=uv;h*=uv;}
     V x=R*w,y=U*h;face(6,p-x+y,p+x+y,p+x-y,p-x-y,col,uv,uv,(1-uv)*.5f,(1-uv)*.5f);
+}
+// Keep crop arithmetic out of sprite(). Even a dormant branch there
+// changes VC6 x87 rounding of uncropped billboard corners.
+static void croppedHalo(const Halo &b){
+    V p=b.p;float w=b.w,h=b.h;
+    float z=camera(p).z;
+    if(z<.55f||w<z*.0015f)return;
+    float uv=.43f+.23f*reach(z,16,24);
+    if(uv<=.6f||(z>20&&w*uv<z*.004f)){sprite(p,w,h,b.col);return;}
+    float scale=.44f*z/(w>h?w:h);
+    if(scale<1){w*=scale;h*=scale;}
+    uv*=.88f;
+    V x=R*(w*uv),y=U*(h*uv);
+    face(6,p-x+y,p+x+y,p+x-y,p-x-y,b.col,uv,uv,(1-uv)*.5f,(1-uv)*.5f);
 }
 static void glow(V p,float w,float h,unsigned col){
 #ifdef ROUTE_COMPILER
@@ -1644,7 +1662,9 @@ static int prepare(const Test *test,float time){
     }mirror=0;}
     if(city==4)jungle();else if(city==2)skyway();else if(city==3)trench();else if(city)metropolis();else if(advanced()&&frameIndex>=0&&diagnostic!=LIVE)cachedWorld();else world();
     for(int j=0;j<haloCount;j++){
-        Halo &b=halos[j];sprite(b.p,b.w,b.h,b.col);
+        Halo &b=halos[j];
+        if(fill==F_CROP||fill==F_BLENDFAST)croppedHalo(b);
+        else sprite(b.p,b.w,b.h,b.col);
     }
     if(overflow)return error("Solstice batch capacity",0);
     return 1;
@@ -1750,6 +1770,7 @@ static int finishPass(int index){
     return 1;
 }
 #include "indexed.h"
+#include "fill.h"
 static int render(const Test *,float time){
     int solid=diagnostic==FLAT_ONLY||diagnostic==OPAQUE_ONLY;
     if(diagnostic==FLAT_ONLY&&!val(C3D_ERS_TMAP_EN,0))return 0;
@@ -1763,8 +1784,10 @@ static int render(const Test *,float time){
     C3D_COLOR haze;if(city==4){SET_CIF_COLOR(haze,135,185,139,0);}else if(city==3){SET_CIF_COLOR(haze,3,60,96,0);}else if(city==2){SET_CIF_COLOR(haze,174,75,127,0);}else if(city){SET_CIF_COLOR(haze,61,48,125,0);}else{SET_CIF_COLOR(haze,199,102,113,0);}
     if(!state(C3D_ERS_FG_CLR,&haze)||!val(C3D_ERS_FOG_EN,choice[FOG]))return 0;
     static const int order[]={1,2,3,4,7,8,9,10,11,24,27,15,16,17,18,5,13,6,26};
+    if(fill>=F_LOCAL&&fill<=F_PREPASS&&!fillOpaque())return 0;
     int softBias=0,pointFX=0;
     for(int i=0;i<19;++i){
+        if(i<11&&fill>=F_LOCAL&&fill<=F_LARGE)continue;
         if(i>=11&&i<15&&renderer!=4)continue;
         int m=order[i],n=count[m];
         if(city==4&&(m==24||m==5)){
@@ -1772,6 +1795,8 @@ static int render(const Test *,float time){
             if(!val(C3D_ERS_TMAP_TEXOP,leaves?1:0)||!val(C3D_ERS_TMAP_FILTER,leaves?(choice[MIPS]?3:0):(choice[MIPS]?5:2)))return 0;
         }
         if(m==5){
+            if(fill==F_PREPASS&&(!val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_LEQUAL)||
+               !val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON_WRITEZ)))return 0;
             if(!finishPass(5))return 0;
             if(solid)return 1;
             if(!val(C3D_ERS_LOD_BIAS_LEVEL,0))return 0;
@@ -1853,8 +1878,10 @@ static int render(const Test *,float time){
         }
         if(m==5&&!finishPass(6))return 0;
         if(m==5&&(!val(C3D_ERS_FOG_EN,0)||!val(C3D_ERS_ALPHA_SRC,4)||!val(C3D_ERS_ALPHA_DST,5)))return 0;
+        if(m==5&&fill==F_WATERZ&&!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON))return 0;
         if(m==13&&(!val(C3D_ERS_ALPHA_DST,1)||!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON)))return 0;
         if(m==6&&!val(C3D_ERS_ALPHA_SRC,1))return 0;
+        if(m==6&&fill==F_ADDFX&&!val(C3D_ERS_ALPHA_DST,3))return 0;
         if(!n)continue;
         if(renderer){
             if(i<11&&m>=7&&!softBias){
@@ -1870,15 +1897,16 @@ static int render(const Test *,float time){
         trackMaterial(m==5?4:(m==13||m==6||m==26)?5:1,m,texture);
         if(diagnostic!=FLAT_ONLY&&!state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(texture)].handle))return 0;
         if(pathFlags&DIRECT_LIST){
-            for(int j=0;j<n;j+=batchSize){
-                if(recording)recording->calls++;
-                int size=min(n-j,batchSize);
-                double start=currentMaterial?nowMS():0.;
-                C3D_EC ec=api.RenderPrimList(refs[m]+j,size);
-                if(currentMaterial)measureDraw(refs[m]+j,size,nowMS()-start);
-                if(ec)return error("direct RenderPrimList",ec);
-            }
-            tris+=n/3;continue;
+            int filter=(m==6&&fill==F_FXFILTER)||(m==5&&fill==F_WATERFILTER)||(m==9&&fill==F_WALLFILTER);
+            int affine=m==6&&fill==F_AFFINEFX;
+            if(filter&&!val(C3D_ERS_TMAP_FILTER,m==9?4:2))return 0;
+            if(affine&&!val(C3D_ERS_TMAP_PERSP_COR,0))return 0;
+            if((m==9&&fill==F_WALLS)||(m==6&&fill==F_HIDDEN)){
+                if(!drawCovered(m,n))return 0;
+            }else if(!drawList(refs[m],n))return 0;
+            if(filter&&!val(C3D_ERS_TMAP_FILTER,m==9?5:4))return 0;
+            if(affine&&!val(C3D_ERS_TMAP_PERSP_COR,3))return 0;
+            continue;
         }
         if(pathFlags&POINTERS){
             if(!indexedDraw(m,n))return 0;
@@ -1898,6 +1926,7 @@ static int render(const Test *,float time){
         }
         tris+=n/3;
     }
+    if(fill==F_ADDFX&&!val(C3D_ERS_ALPHA_DST,1))return 0;
     if(!finishPass(7))return 0;
     if(renderer&&!val(C3D_ERS_TMAP_FILTER,5))return 0;
     float title=clamp((.145f-time)*21)+clamp((time-.93f)*22);
@@ -2302,6 +2331,7 @@ static int runCase(const Test *c)
     if(checkPixels){
         checkpoint("pixel_comparison");
         if(!compareViews(c)){r=0;goto done;}
+        if(fillCase)note("FILL_TIMING comparison separate from speed");
     }
     if(diagnostic==REPLAY){checkpoint("cache_projection");if(!buildReplay(c)){r=0;goto done;}}
     checkpoint("benchmark");
@@ -2374,6 +2404,9 @@ static void usage(void){
     puts("--tracebind");
     puts("--checkpixels");
     puts("--selfcheck");
+    printf("--fill");
+    for(int f=1;fillNames[f];f++)printf(" %s",fillNames[f]);
+    puts("");
     puts("--pvs base geometry particles both");
     puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo indexed batch light topology materials x87 quads six seven sprint core thin rim fan dense lean rush trim weld swift");
     puts("--present flip blit");
@@ -2390,6 +2423,12 @@ int main(int argc,char **argv)
     int i,dry=0;unsigned oldControl=_controlfp(0,0);WNDCLASSA wc;DWORD style;
     extended=1;makeCases();preset(0);interactive=argc==1;
     for(i=1;i<argc;++i){int *out=NULL,lo=0,hi=100000;
+        if(!strcmp(argv[i],"--fill")){
+            if(++i==argc||fillCase)return 2;
+            for(fillCase=1;fillNames[fillCase]&&stricmp(fillNames[fillCase],argv[i]);fillCase++);
+            if(!fillNames[fillCase])return 2;
+            continue;
+        }
         if(!strcmp(argv[i],"--target")){
             if(++i>=argc||!parseNumber(argv[i],20,30,&adaptive)||(adaptive!=20&&adaptive!=30))return 2;
             continue;
@@ -2473,6 +2512,24 @@ int main(int argc,char **argv)
         if(!strcmp(argv[i],"--repeats")){out=&repeats;lo=1;hi=20;}
         if(!out || i+1==argc || !parseNumber(argv[++i],lo,hi,out)){fputs("Invalid option/value. Use --help.\n",stderr);return 2;}
     }
+    if(fillCase){
+        if(argc!=3+dry)return 2;
+        fill=fillCase;frames=72;profiling=1;repeats=3;presentation=fill==F_FLIP?0:1;
+        if(fill>=F_VQ128){
+            choice[TEXCAP]=1;choice[FORMAT]=fill==F_VQ128;captureAll=1;
+        }else{
+            renderer=3;
+            for(pathIndex=0;pathNames[pathIndex]&&strcmp(pathNames[pathIndex],"swift");pathIndex++);
+            if(!pathNames[pathIndex])return 2;
+            Vault::pathFlags=pathModes[pathIndex];
+            if(fill==F_MATERIAL||fill==F_FENCES){
+                diagnostic=fill==F_MATERIAL?MATERIALS:SYNC_PASS;repeats=1;
+            }else{
+                checkPixels=1;selfCheck=fillControl();
+                captureAll=fill==F_CONTROL||fill==F_BLENDFAST;
+            }
+        }
+    }
     if(presentation>=0&&(tune&BLIT))return 2;
     if(frames<30||(traceBind&&diagnostic==PREP_ONLY))return 2;
     if(!batchSize)batchSize=advanced()?768:192;
@@ -2495,7 +2552,7 @@ int main(int argc,char **argv)
     if(diagnostic)profiling=1;
     plan();presentAll=1;
     if(Vault::pathFlags&Vault::QUADS)checkPixels=1;
-    int measureLean=!strcmp(pathNames[pathIndex],"lean")&&(diagnostic==SYNC_PASS||diagnostic==MATERIALS);
+    int measureLean=(fillCase||!strcmp(pathNames[pathIndex],"lean"))&&(diagnostic==SYNC_PASS||diagnostic==MATERIALS);
     if(pathIndex&&(!advanced()||(diagnostic&&!measureLean)||adaptive||Vault::visibility!=3||
        width!=640||height!=480||choice[GEOM]!=2||(frames!=72&&frames!=630)))return 2;
     if(checkPixels&&(!advanced()||diagnostic||!Vault::visibility||width!=640||height!=480||
@@ -2506,6 +2563,7 @@ int main(int argc,char **argv)
     }
     if(!QueryPerformanceFrequency(&frequency))frequency.QuadPart=0;
     if(!startLogs()){fputs("Cannot create committed logs in current directory.\n",stderr);return 1;}configure(cases);machineInfo(argc,argv);checkpoint("startup");
+    if(fillCase)note("FILL case=%s filter=%d perspective=%d",fillNames[fillCase],fillFilter(),fillPerspective());
     note("OPTION --path %s",pathNames[pathIndex]);
     note("OPTION --pvs %s",visibilityNames[Vault::visibility]);
     note("OPTION --present %s",cases->blit?"blit":"flip");

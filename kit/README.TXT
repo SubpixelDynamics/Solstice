@@ -1,7 +1,60 @@
-SOLSTICE   /   BENCHMARK EDITION   1.9
+SOLSTICE   /   BENCHMARK EDITION   1.10
 Five flights  |  Windows 98  |  ATI3DCIF  |  DirectDraw
 
-LOCAL DEVELOPMENT BUILD   /   SUBMIT.BAT AND RECHECK.BAT
+START HERE   /   TEST110.BAT   /   SUN VAULT
+
+Extract to a fresh writable folder with 128 MB free. Use your installed
+ATI3DCIF driver. Keep the window focused and run TEST110.BAT once.
+This is a long unattended test. Brief black screens between runs are
+normal. Each 72-frame trial covers the entire route regardless of FPS.
+The slow backbuffer checks happen BEFORE timing. Let them finish.
+
+41 flights run in separate processes. A returned error is recorded in
+TEST110.TXT and the next flight starts. Escape ends the current flight.
+A driver hang can still require manual recovery. TEST110.TXT lists
+process errors. Image differences are reported in LOGS, not as crashes.
+To repeat just one case use BENCH.EXE --fill walls in a fresh folder.
+Do not mix --fill with other options. See BENCH.EXE --help for case names.
+
+Please send the whole LOGS folder and TEST110.TXT zipped, plus CPU,
+clock, card, bus, VRAM, driver and refresh rate. Include CURRENT.TXT and
+LASTRUN.TXT for failures. Review machine details before sharing.
+You do not need Python on the Win98 PC.
+
+On a modern PC with Python 3.9 or newer use either command
+  python RANK110.PY LOGS
+  python RANK110.PY results.zip
+This writes RANK110.CSV. Use one battery per report. Missing or failed
+flights are retained and the tool returns a nonzero status for them.
+
+  1-4   Swift repeatability, locked Z clear, dither off, extra readback
+  5-8   Within-material depth sort, cross-material bands, big triangles
+        first and a depth prepass using destination-preserving blending
+  9-12  Crop glow borders, tighter corners, offscreen and hidden sprites
+  13    Split large wall triangles only when a child can be rejected
+  14-20 Bilinear, point, mip-linear, effects, water, walls, affine effects
+  21-26 Locked and CPU depth clears, flip, water depth writes off,
+        screen blending for glows, dithering off
+  27-36 CIF perspective settings 0 through 9, including the level 3 control
+  37    Crop plus mip-linear filtering
+  38-39 Material timings and forced pass waits, excluded from rankings
+  40-41 Original renderer at matched 128 texture caps, VQ and RGB565
+
+The reference is Swift (Weld + Trim), Accelerated 640x480x16, blit,
+extended range. Three timed trials per case except the two profiling
+diagnostics. 80 paired backbuffers per check. The format pair has
+separate captures and timings because it uses a different renderer.
+
+Exact means zero changed pixels on all tested views and a clean Swift
+self-check. Rank is by median FPS. A failed control withholds exact
+rankings. Quality tiers use measured FPS and mean absolute RGB error
+on a 0-255 scale. Tier 1 has no other changed-image case at least as
+fast and as accurate with one strict improvement. Peel off that tier
+and repeat. Check peak error and changed counts too. Low average error
+can hide visible seams. Delta is percent FPS versus the Swift control.
+Report data is specific to this machine and driver.
+
+SUBMIT.BAT AND RECHECK.BAT
 
 Run SUBMIT.BAT to compare Lean against Trim (fewer state changes),
 Weld (shared ring lighting and faster ring fronts) and Swift (both).
@@ -27,7 +80,7 @@ use BENCH.EXE --renderer accelerated --present blit --frames 630
 with --profile --path rush --checkpixels on the same line.
 These experimental paths are opt-in. TEST19.BAT still compares to Turbo.
 
-START HERE   /   SUN VAULT 1.9
+LEGACY   /   SUN VAULT 1.9
 
 Extract into a new writable Win98 folder with 128 MB free on disk.
 Run TEST19.BAT on a 4 MB or 8 MB Rage Pro and keep the benchmark focused.

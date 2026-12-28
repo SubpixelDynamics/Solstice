@@ -29,7 +29,11 @@ for row in run('--help').splitlines()[1:-1]:
   if flag=='--run':assert passes=={'single':1,'repeat':3,'stress':10}[v]
   derived={'bake':1,'sun':1,'all':2}.get(v,0) if flag=='--opt' else 0
   if (flag=='--renderer' and v!='original') or ' --renderer accelerated' in args:derived=1
-  assert tot==w*h*6+b+(0 if v=='rgb565' or v=='rgb' else 2048*(n-derived))
+  if flag=='--fill':
+   assert (w,h)==(640,480) and tot<=4194304
+   assert passes==(1 if v in ('material','fences') else 3)
+   derived=int(v not in ('vq128','rgb128'))
+  assert tot==w*h*6+b+(0 if v in ('rgb565','rgb','rgb128') else 2048*(n-derived))
   if flag=='--opt':assert tot<=4194304
   count+=1
 assert plan('--profile --opt all')==plan('--opt sky --opt sun --opt front --opt glow --opt textures --opt clear --opt bake --opt lod --opt cull')
@@ -51,7 +55,7 @@ assert plan('--renderer accelerated --checkpixels --frames 72')==plan('--rendere
 assert plan('--renderer accelerated --path turbo --selfcheck')==plan('--renderer accelerated')
 for diag in ('material','sync'):
  assert plan('--renderer accelerated --path lean --diag '+diag)==plan('--renderer accelerated')
-invalid_paths=['--selfcheck','--renderer accelerated --selfcheck --checkpixels','--renderer accelerated --path lean --diag replay','--path','--path invalid','--path live','--renderer accelerated --path packed --frames 73',
+invalid_paths=['--fill','--fill missing','--fill crop --frames 630','--fill p1 --selfcheck','--selfcheck','--renderer accelerated --selfcheck --checkpixels','--renderer accelerated --path lean --diag replay','--path','--path invalid','--path live','--renderer accelerated --path packed --frames 73',
                 '--renderer accelerated --path live --pvs geometry','--pvs','--pvs invalid','--checkpixels','--checkpixels --renderer accelerated --mode 320x240',
                 '--checkpixels --renderer accelerated --frames 99','--checkpixels --renderer showcase --diag cpu',
                 '--checkpixels --renderer showcase --pvs base','--present','--present skip','--present flip --opt blit','--tracebind --diag prepare','--batch 49','--target 50','--zclear','--zclear invalid','--diag prepare --capture','--diag replay','--diag nopvs','--renderer accelerated --diag replay --frames 73','--diag live --renderer hybrid']

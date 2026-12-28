@@ -63,6 +63,10 @@ def collect(name, commands):
  for i,cmd in enumerate(commands,1):
   lines+=['echo Flight %d of %d'%(i,len(commands)),cmd,'if errorlevel 1 echo Flight %d failed >> %s.TXT'%(i,name)]
  save(name+'.BAT','\n'.join(lines+[':end','']))
+import re
+fill_cases=re.findall(r'"([a-z0-9]+)"',(D/'src/fillnames.h').read_text())[1:]
+assert fill_cases[0]=='control' and len(set(fill_cases))==len(fill_cases)==41
+collect('TEST110',['BENCH.EXE --fill '+case for case in fill_cases])
 short='BENCH.EXE --renderer accelerated --present blit --frames 72 --profile --path '
 collect('SUBMIT',[short+mode+' --repeats 3'+(' --capture' if mode in ('lean','swift') else '')+
  (' --checkpixels' if mode!='lean' else '') for mode in ('lean','trim','weld','swift')]+
@@ -101,7 +105,8 @@ for i,size in enumerate(['640x480','512x384','400x300']):
  lines += [accel+' --mode '+size+' --target 20','if errorlevel 5 goto end','if errorlevel 4 goto next'+str(i),'if errorlevel 1 goto end','BENCH.EXE --demo --profile --renderer accelerated --range classic --mode '+size,'goto end',':next'+str(i)]
 lines += ['BENCH.EXE --demo --profile --renderer accelerated --range classic --mode 320x240',':end','']
 save('AUTO17.BAT','\n'.join(lines))
-files=['RECHECK.BAT','SUBMIT.BAT','LIVE5.BAT','TEST19.BAT','SPRINT.BAT','SEVEN.BAT','CLIP.BAT','PATHS.BAT','CULL.BAT','BIND.BAT','TEST18.BAT','ROUTE.DAT','VAULT17.DAT','ACCEL.BAT','SHOWCASE.BAT','FOUR17.BAT','TEST17.BAT','TL17.BAT','MESH17.BAT','AUTO17.BAT','PRELIT.DAT','SINGLE.BAT','HYBRID.BAT','ORIGINAL.BAT','PAIR.BAT','TEST16.BAT','LEAN.BAT','TESTALL.BAT','FAST.BAT','BENCH.EXE' ,'QUALITY.DAT','CITY.DAT','CITY.BAT','JUNGLE.BAT','JUNGLE.DAT','SKY.BAT','DEEP.BAT','SKY.DAT','DEEP.DAT','README.TXT','FOUR.BAT','EIGHT.BAT','DUAL.BAT','RGB.BAT']
+save('RANK110.PY',(D/'tools/rank110.py').read_text())
+files=['RANK110.PY','TEST110.BAT','RECHECK.BAT','SUBMIT.BAT','LIVE5.BAT','TEST19.BAT','SPRINT.BAT','SEVEN.BAT','CLIP.BAT','PATHS.BAT','CULL.BAT','BIND.BAT','TEST18.BAT','ROUTE.DAT','VAULT17.DAT','ACCEL.BAT','SHOWCASE.BAT','FOUR17.BAT','TEST17.BAT','TL17.BAT','MESH17.BAT','AUTO17.BAT','PRELIT.DAT','SINGLE.BAT','HYBRID.BAT','ORIGINAL.BAT','PAIR.BAT','TEST16.BAT','LEAN.BAT','TESTALL.BAT','FAST.BAT','BENCH.EXE' ,'QUALITY.DAT','CITY.DAT','CITY.BAT','JUNGLE.BAT','JUNGLE.DAT','SKY.BAT','DEEP.BAT','SKY.DAT','DEEP.DAT','README.TXT','FOUR.BAT','EIGHT.BAT','DUAL.BAT','RGB.BAT']
 # Keep DOS command lines under the Windows 98 shell limit.
 batch=(kit/'TESTALL.BAT').read_bytes()
 assert len(batch.splitlines())==71 and batch.count(b'\r\n')==71
@@ -117,6 +122,9 @@ for name in files:
 for name,runs in [('LIVE5',8),('TEST19',4),('SPRINT',1),('SEVEN',11),('CLIP',7),('PATHS',7),('CULL',6),('BIND',4),('TEST18',8),('FOUR17',4),('TEST17',21),('TL17',1),('MESH17',1)]:
  data=(kit/(name+'.BAT')).read_bytes()
  assert data.count(b'BENCH.EXE --')==runs and data.count(b'if errorlevel 1 goto stopped')==runs
+test110=(kit/'TEST110.BAT').read_bytes()
+assert test110.count(b'BENCH.EXE --fill ')==test110.count(b'if errorlevel 1 echo')==len(fill_cases)
+assert b'goto stopped' not in test110
 save('HASHES.TXT',''.join(sha(f)+'  '+f+'\n' for f in files))
 files.append('HASHES.TXT')
 out=D/'build/package'

@@ -1,4 +1,4 @@
-"""Validate 1.7 through 1.9 Sun Vault logs. Accept a partial hardware batch as well as complete suites."""
+"""Validate 1.7 through 1.10 Sun Vault logs. Accept a partial hardware batch as well as complete suites."""
 from pathlib import Path
 import argparse
 import csv
@@ -68,7 +68,7 @@ def analyze(p):
         if opts.get('zclear')=='lock':label='lock'
         if opts['particles']=='400':label='particles400'
     clears=['','','']
-    if 'version=solbench-1.8' in log or 'version=solbench-1.9' in log:
+    if 'version=solbench-1.8' in log or 'version=solbench-1.9' in log or 'version=solbench-1.10' in log:
         clears=list(map(int,re.search(r'ZCLEAR trial=1 cpu=(\d+) lock=(\d+) async=(\d+)',log).groups()))
         require(sum(clears)==(0 if diag=='prepare' else n),'incorrect clear count')
         if opts['zclear']=='lock':require(not clears[2],'async clear in lock mode')
