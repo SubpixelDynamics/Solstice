@@ -7,6 +7,7 @@ int main(){
  makeCases();preset(0);plan();
  _controlfp(_PC_53|_RC_NEAR,_MCW_PC|_MCW_RC);
  for(city=0;city<5;city++)for(extended=0;extended<=1;extended++){
+   preset(0);normalizeScene();plan();
    int last=0,peak=0,delta=0,which=0;double mean=0;
    for(int i=0;i<630;i++){
      if(!Vault::prepare(cases,i/629.f))return 2;

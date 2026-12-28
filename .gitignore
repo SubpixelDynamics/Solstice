@@ -1,4 +1,5 @@
 /build/
 /kit/*
 !/kit/README.TXT
+!/kit/TEST.BAT
 __pycache__/

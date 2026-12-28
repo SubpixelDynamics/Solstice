@@ -29,12 +29,12 @@ jobs:
           ref: ${{ github.sha }}
           path: benchmark
           persist-credentials: false
-      - name: Verify texture bank and Python scripts
+      - name: Verify assets, Python scripts and the hardware test command
         working-directory: benchmark
         run: |
           python3 -m compileall -q tools *.py
           python3 tools/test_bank.py
-          python3 tools/test_fill.py
+          python3 -c "from package import inputs; inputs()"
 
   benchmark:
     needs: host
@@ -46,7 +46,7 @@ jobs:
        (github.event_name == 'push' && !github.event.deleted && vars.ENABLE_VC6_BUILDS == 'true'))
     environment: build-dependencies
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -77,20 +77,26 @@ jobs:
           path: dx
           ssh-key: ${{ secrets.DIRECTX_SDK_DEPLOY_KEY }}
           persist-credentials: false
-      - name: Compile with VC6 SP6, test settings and verify the Win98 kit
+      - name: Build with VC6 SP6 and test the extracted ZIP using checked-in assets
         working-directory: benchmark
         env:
           CIFVSDIR: ${{ github.workspace }}\vc6
           CIFSDK: ${{ github.workspace }}\ati\include
           CIFDX: ${{ github.workspace }}\dx\include\directx\5.0
-        run: python release.py
+        id: win98
+        run: |
+          python release.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $archives = @(Get-ChildItem build/package -Filter '*.zip')
+          if ($archives.Count -ne 1) { throw "Expected one Win98 release ZIP" }
+          "archive=$($archives[0].Name)" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Solstice-Benchmark-Win98
           if-no-files-found: error
           overwrite: true
           path: |
-            benchmark/build/package/Solstice-Benchmark-Win98-*.zip
+            benchmark/build/package/${{ steps.win98.outputs.archive }}
             benchmark/build/package/SHA256SUMS.txt
 
   release:
@@ -122,28 +128,27 @@ jobs:
           digest=$(sha256sum --binary "$zip")
           printf '%s  %s\n' "${digest%% *}" "$zip" | cmp - SHA256SUMS.txt
           cat > notes.md <<'NOTES'
-          ## Solstice 1.10 for Windows 98
+          ## Solstice Benchmark Edition 1.11
 
-          **Run PULSE.BAT first** for a short hardware comparison, or **FLYPULSE.BAT** to watch the full 630-frame flight. Extract the entire Win98 ZIP to a fresh writable folder, use your installed ATI3DCIF driver and keep the benchmark focused. Pulse is opt-in.
+          Sun Vault now uses one optimized renderer. Open **BENCH.EXE** and press **Enter**. The old renderer names and switches are gone.
 
-          ### What's changed since 1.9
+          * The renderer skips more hidden geometry and sky, shares vertex and lighting calculations, and groups water and glow draws. The flight still runs live.
+          * The 4 MB preset keeps the same artwork and uses blitting by default. The benchmark records frame times, driver waits and time spent on each rendering pass.
+          * **TEST.BAT** replaces the previous test battery with one flight using the same executable.
 
-          Lean and Swift cut CPU and CIF submission overhead. Dawn skips covered sky, Veil drops hidden opaque, water and effects triangles, and Pulse speeds up live transforms, lighting, clipping and sprite preparation. Pulse uses the same textures and visibility files as Veil.
+          ### Hardware test
 
-          In optimized 86Box with Win98 at 640x480x16, Pulse averaged **102.36 FPS** versus **93.61 FPS** for Veil (median of three full-flight averages). Preparation fell from 4.70 to 3.79 ms. All 718 paired backbuffers matched with the same VRAM usage. Real Rage Pro results are still needed.
+          Extract the ZIP into a fresh writable folder with 128 MB free on Windows 98. Use the installed ATI3DCIF driver. Run **TEST.BAT once** and keep the window focused. It runs 630 frames at 640×480×16 with the 4 MB preset and Extended range, then saves eight captures.
 
-          ### Hardware tests in priority order
+          Zip the **LOGS** folder and include your CPU, clock speed, graphics card, VRAM and driver version. Please mention any visual glitches or stalls. If interrupted, include CURRENT.TXT and LASTRUN.TXT when available. Check for machine details before sharing.
 
-          1. **PULSE.BAT** times Veil and Pulse, checks Veil against itself, then compares Pulse against Veil.
-          2. **VEIL.BAT** isolates opaque and water/effects savings. **DAWN.BAT** measures sky savings.
-          3. Optional **TEST110.BAT** runs 41 Swift-based diagnostics covering fill rate, draw order, filtering, buffer traffic and repeatability. Allow 128 MB free. RANK110.PY separates pixel-perfect and quality-adjusted results on a modern host.
+          ### Validation
 
-          These batches continue after a process returns an error. A driver hang can still block progress. Please zip **LOGS** and the matching batch reports (PULSE.TXT, VEIL.TXT, DAWN.TXT or TEST110.TXT), including failures. Include CURRENT.TXT and LASTRUN.TXT for incomplete runs. Mention the CPU, clock, card, bus, VRAM, driver and refresh rate. Review machine details before sharing.
-
+          On optimized 86Box with an emulated 4 MB Rage Pro, the 1.11 renderer scored **106.40 FPS** versus **69.87 FPS** for 1.8 using blitting on both. Frame timing alone measured 107.22 versus 70.26 FPS. The separate image check found zero differences across 1,420 views at 640×480, including both camera ranges. These are emulator results. We still need physical Rage Pro measurements.
           NOTES
           source_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          printf '\n[Ranking guide](%s/blob/%s/FILL110.md) Â· [Testing guide](%s/blob/%s/kit/README.TXT) Â· [Source for this build](%s/tree/%s)\n' \
-            "$source_url" "$GITHUB_SHA" "$source_url" "$GITHUB_SHA" "$source_url" "$GITHUB_SHA" >> notes.md
+          printf '\n[Testing guide](%s/blob/%s/kit/README.TXT) · [Source for this build](%s/tree/%s)\n' \
+            "$source_url" "$GITHUB_SHA" "$source_url" "$GITHUB_SHA" >> notes.md
           gh release create "$tag" "$zip" SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --title "Solstice Benchmark 1.10 (build $GITHUB_RUN_NUMBER)" \
+            --target "$GITHUB_SHA" --title "Solstice Benchmark 1.11 (build $GITHUB_RUN_NUMBER)" \
             --notes-file notes.md

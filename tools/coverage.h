@@ -33,11 +33,3 @@ static int occluded(const C3D_VTCF *p,int n){
     }
     return 0;
 }
-static int skyCells;
-static void skyMask(int frame){
-    for(int y=0;y<15;y++)for(int x=0;x<20;x++){
-        int skip=1;
-        for(int j=8*y;j<8*y+8;j++)for(int i=8*x;i<8*x+8;i++)if(!covered[j][i])skip=0;
-        if(skip){route.sky[extended][frame][y]|=1u<<x;skyCells++;}
-    }
-}

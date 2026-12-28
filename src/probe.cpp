@@ -15,7 +15,7 @@
 #include <float.h>
 #include "model.h"
 
-#define VERSION "solbench-1.10"
+#define VERSION "solbench-1.11"
 #include "../build/identity.h"
 #ifdef PROBE_MOCK
 #define ATI_DLL "probemock.dll"
@@ -51,7 +51,7 @@ static double nowMS(void)
     return (double)GetTickCount();
 }
 // Independent host-side stage intervals. No mid-frame driver flushes.
-struct StageRow {double ms[12];int calls,states,culled;};
+struct StageRow {double ms[12];int calls,states,culled,hidden,uncertain,triangles[5];double pixels[5];};
 static StageRow stageRows[10000],*recording;
 static double stageStart;
 static void markStage(int stage){
@@ -61,7 +61,6 @@ static void markStage(int stage){
     }
 }
 #include "diagnostics.h"
-#include "fillnames.h"
 static LONG lastError;
 static int error(const char *where,LONG code)
 {
@@ -140,7 +139,12 @@ static __inline int stateBytes(C3D_ERSID id)
 static int state(C3D_ERSID id,void *data)
 {
     int n=stateBytes(id);
-    if(cacheStates&&id>=0&&id<37&&dev.stateValid[id]&&!memcmp(dev.stateBits[id],data,(size_t)n))return 1;
+    if(cacheStates&&id>=0&&id<37&&dev.stateValid[id]){
+        if(n==4){
+            unsigned bits;memcpy(&bits,data,4);
+            if(dev.stateBits[id][0]==bits)return 1;
+        }else if(!memcmp(dev.stateBits[id],data,(size_t)n))return 1;
+    }
     if(recording)recording->states++;
     int measure=recording&&diagnostic==MATERIALS;
     double before=measure?nowMS():0.;
@@ -149,6 +153,7 @@ static int state(C3D_ERSID id,void *data)
         double elapsed=nowMS()-before;
         stateRows[id].calls++;stateRows[id].elapsed+=elapsed;
         if(currentMaterial&&id==C3D_ERS_TMAP_SELECT){
+            if(binding)binding->data.select+=elapsed;
             currentMaterial->selections++;currentMaterial->select+=elapsed;
         }
     }
@@ -158,6 +163,7 @@ static int state(C3D_ERSID id,void *data)
 }
 static int val(C3D_ERSID id,unsigned v) {
     if(diagnostic==NO_Z&&id==C3D_ERS_Z_MODE)v=C3D_EZMODE_OFF;
+    if(cacheStates&&id>=0&&id<37&&dev.stateValid[id]&&dev.stateBits[id][0]==v)return 1;
     return state(id,&v);
 }
 static int endRender(void)
@@ -230,36 +236,24 @@ static int lockSurface(LPDIRECTDRAWSURFACE s,DDSURFACEDESC *d)
     if(!d->lpSurface || d->lPitch<=0 || (d->lPitch&1)){s->lpVtbl->Unlock(s,NULL);return error("invalid lock address/pitch",d->lPitch);}return 1;
 }
 static int unlockSurface(LPDIRECTDRAWSURFACE s) {DD(s->lpVtbl->Unlock(s,NULL));return 1;}
-static int traceBind,presentation=-1;
-struct BindSample {double query,lock,unlock,state;HRESULT status;};
-static BindSample bindSamples[10000];
 static int bindTarget(void)
 {
     DDSURFACEDESC d;C3D_RECT r;
-    BindSample *sample=traceBind&&recording?bindSamples+(recording-stageRows):NULL;
-    double tick=0;
-    if(sample){
-        double begin=nowMS();
-        sample->status=dev.front->lpVtbl->GetFlipStatus(dev.front,DDGFS_ISFLIPDONE);
-        tick=nowMS();sample->query=tick-begin;
-    }
     if(!lockSurface(dev.back,&d))return 0;
-    if(sample){double end=nowMS();sample->lock=end-tick;tick=end;}
     dev.pitch=(unsigned)d.lPitch/2;dev.drawPtr=d.lpSurface;
     if(!unlockSurface(dev.back))return 0;
-    if(sample){double end=nowMS();sample->unlock=end-tick;tick=end;}
     if(dev.pitch<(unsigned)width || (d.lPitch&15))return error("draw pitch alignment",d.lPitch);
     r.left=r.top=0;r.right=width;r.bottom=height;
-    int ok=state(C3D_ERS_SURF_DRAW_PTR,&dev.drawPtr)&&val(C3D_ERS_SURF_DRAW_PITCH,dev.pitch)&&val(C3D_ERS_SURF_DRAW_PF,dev.displayFormat)&&state(C3D_ERS_SURF_VPORT,&r);
-    if(sample)sample->state=nowMS()-tick;
-    return ok;
+    return state(C3D_ERS_SURF_DRAW_PTR,&dev.drawPtr)&&val(C3D_ERS_SURF_DRAW_PITCH,dev.pitch)&&val(C3D_ERS_SURF_DRAW_PF,dev.displayFormat)&&state(C3D_ERS_SURF_VPORT,&r);
 }
 static int useFill,syncZClear;
 static int cpuClears,lockedClears,asyncClears;
 static int depthClear(int method)
 {
-    DDSURFACEDESC d;DDBLTFX fx;HRESULT hr;unsigned bytes;
-    if(fill==F_CPUCLEAR)method=1;
+    DDSURFACEDESC d;HRESULT hr;unsigned bytes;
+    // DirectDraw reads only the fill value for DEPTHFILL. Use the same
+    // descriptor on each frame and keep the first-fill verification.
+    static DDBLTFX fx;
     if(!dev.z){
         memset(&d,0,sizeof(d));d.dwSize=sizeof(d);d.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT|DDSD_ZBUFFERBITDEPTH;
         d.dwWidth=width;d.dwHeight=height;d.dwZBufferBitDepth=16;d.ddsCaps.dwCaps=DDSCAPS_ZBUFFER|DDSCAPS_VIDEOMEMORY;
@@ -267,10 +261,10 @@ static int depthClear(int method)
         DD(dev.back->lpVtbl->AddAttachedSurface(dev.back,dev.z));dev.zAttached=1;
     }
     if(method==2){
-        memset(&fx,0,sizeof(fx));fx.dwSize=sizeof(fx);fx.dwFillDepth=65535;
+        fx.dwSize=sizeof(fx);fx.dwFillDepth=65535;
         hr=dev.z->lpVtbl->Blt(dev.z,NULL,NULL,NULL,DDBLT_DEPTHFILL|DDBLT_WAIT,&fx);
         if(hr!=DD_OK)return error("depth DDraw fill (no fallback)",hr);
-        if(!syncZClear&&fill!=F_LOCKTEST&&fill!=F_LOCKCLEAR&&dev.zVerified&&dev.zPitch==dev.pitch){
+        if(!syncZClear&&dev.zVerified&&dev.zPitch==dev.pitch){
             asyncClears++;
             return state(C3D_ERS_SURF_Z_PTR,&dev.zPtr)&&val(C3D_ERS_SURF_Z_PITCH,dev.pitch);
         }
@@ -303,10 +297,11 @@ static int clearColor(unsigned rgb,int cpu)
     DDBLTFX fx;memset(&fx,0,sizeof(fx));fx.dwSize=sizeof(fx);fx.dwFillColor=packed(rgb);
     DD(dev.back->lpVtbl->Blt(dev.back,NULL,NULL,NULL,DDBLT_COLORFILL|DDBLT_WAIT,&fx));return 1;
 }
+static unsigned blitCount,flipCount;
 static int present(int blit)
 {
-    if(blit){DD(dev.front->lpVtbl->Blt(dev.front,NULL,dev.back,NULL,DDBLT_WAIT,NULL));}
-    else {DD(dev.front->lpVtbl->Flip(dev.front,NULL,DDFLIP_WAIT));}return 1;
+    if(blit){DD(dev.front->lpVtbl->Blt(dev.front,NULL,dev.back,NULL,DDBLT_WAIT,NULL));++blitCount;}
+    else {DD(dev.front->lpVtbl->Flip(dev.front,NULL,DDFLIP_WAIT));++flipCount;}return 1;
 }
 static int completion(void)
 {
@@ -354,15 +349,13 @@ static int loadBank(void)
     }
     for(i=0;i<n;++i){hash^=bank[i];hash*=16777619u;}
     if(n!=sizeof(bank)||extra!=EOF||hash!=(city==4?JUNGLEHASH:city==3?DEEPHASH:city==2?SKYHASH:city?CITYHASH:BANKHASH))return error("texture bank integrity",hash);
-    if(renderer){
+    if(sunVault()){
         strcpy(strrchr(path,'\\')+1,"PRELIT.DAT");
         FILE *lit=fopen(path,"rb");if(!lit)return error("prelit bank open",errno);
         n=fread(prelit,1,sizeof(prelit),lit);extra=fgetc(lit);fclose(lit);
         hash=2166136261u;
         for(i=0;i<n;i++){hash^=prelit[i];hash*=16777619u;}
         if(n!=sizeof(prelit)||extra!=EOF||hash!=PRELIT_HASH)return error("prelit bank integrity",hash);
-    }
-    if(advanced()){
         strcpy(strrchr(path,'\\')+1,"VAULT17.DAT");
         FILE *art=fopen(path,"rb");if(!art)return error("vault art open",errno);
         n=fread(vaultArt,1,sizeof(vaultArt),art);extra=fgetc(art);fclose(art);
@@ -372,42 +365,34 @@ static int loadBank(void)
     }
     loaded=1;return 1;
 }
-// Optional RGB565 derivatives. Build the chain before timing and keep
+// Build the RGB565 sun before timing and retain
 // the source bytes for the same residency readback as the original bank.
-static BYTE derived[2][175000];
+static BYTE sunPixels[175000];
 static const WORD *rgbLevel(int m,int size){
     const BYTE *p=bank+rgbOffset[m];
     for(int n=original[m];n>size;n/=2)p+=levelBytes(n,0);
     return (const WORD*)p;
 }
 static int sat(int x,int limit){return x<limit?x:limit;}
-static const BYTE *derive(int index,int size,int levels){
-    BYTE *dest=derived[index-27];
-    int sun=index==27;
-    int light=lightCount?5%lightCount:0;
+static const BYTE *makeSun(int size,int levels){
+    BYTE *dest=sunPixels;
     for(int l=0;l<levels;l++,size/=2){
-        const WORD *a=rgbLevel(sun?6:2,size),*b=rgbLevel(light?14+light:13,size);
+        const WORD *a=rgbLevel(6,size);
         WORD *out=(WORD*)dest;
         for(int j=0;j<size*size;j++){
             int r=a[j]>>11,g=(a[j]>>5)&63,blue=a[j]&31;
-            if(sun&&advanced()){
-                // Bake the wide halo and five inner additive disks in one sky sprite.
-                int ix=((j%size)*2+1-size)*368+size*136;
-                int iy=((j/size)*2+1-size)*368+size*136;
-                WORD core=0;
-                if(ix>=0&&iy>=0&&ix<272*size&&iy<272*size)core=a[(iy/272)*size+ix/272];
-                r+=5*(core>>11);g=g*180/255+5*((core>>5)&63);
-                blue=blue*65/255+5*(core&31)*172/255;
-            }else if(sun){r*=5;g=g*5*250/255;blue=blue*5*196/255;}
-            else{
-                r=(r*(b[j]>>11)*2+15)/31;g=(g*((b[j]>>5)&63)*2+31)/63;
-                blue=(blue*(b[j]&31)*2+15)/31;
-            }
+            // Bake the wide halo and five inner additive disks in one sky sprite.
+            int ix=((j%size)*2+1-size)*368+size*136;
+            int iy=((j/size)*2+1-size)*368+size*136;
+            WORD core=0;
+            if(ix>=0&&iy>=0&&ix<272*size&&iy<272*size)core=a[(iy/272)*size+ix/272];
+            r+=5*(core>>11);g=g*180/255+5*((core>>5)&63);
+            blue=blue*65/255+5*(core&31)*172/255;
             out[j]=(WORD)((sat(r,31)<<11)|(sat(g,63)<<5)|sat(blue,31));
         }
         dest+=levelBytes(size,0);
     }
-    return derived[index-27];
+    return sunPixels;
 }
 static int makeTexture(Texture *t,const Test *c)
 {
@@ -427,17 +412,38 @@ static int makeTexture(Texture *t,const Test *c)
     int index=c->pattern,vq=c->format==20;
     const BYTE *p;
     if(index>=27){
-        if(index>28||vq||total>sizeof(derived[0])){free(data);free(linear);return error("derived texture extent",total);}
-        p=derive(index,w,t->levels);
+        if(index!=27||vq||total>sizeof(sunPixels)){free(data);free(linear);return error("derived texture extent",total);}
+        p=makeSun(w,t->levels);
     }else{
-    if(extraTile(index)){
-        unsigned off=vaultOffset[index];
-        if(!vq||off+2048+total>sizeof(vaultArt)){free(data);free(linear);return error("atlas extent",total);}
-        p=vaultArt+off;memcpy(t->book,p,2048);p+=2048;
-    }else if(bakedMap(index)){
-        unsigned off=lightOffset[index];
-        if(!vq||off+2048+total>sizeof(prelit)){free(data);free(linear);return error("prelit extent",total);}
-        p=prelit+off;memcpy(t->book,p,2048);p+=2048;
+    if(extraTile(index)||bakedMap(index)){
+        int atlas=extraTile(index);
+        unsigned off=atlas?vaultOffset[index]:lightOffset[index];
+        unsigned capacity=atlas?sizeof(vaultArt):sizeof(prelit);
+        unsigned native=atlas||index!=9?256:128;
+        unsigned skip=0,extent=0;
+        for(unsigned n=native;n>w;n/=2)skip+=levelBytes(n,1);
+        for(unsigned level=0;level<t->levels;level++)extent+=levelBytes(w>>level,1);
+        if(w>native||off+2048+skip+extent>capacity){free(data);free(linear);return error("lit texture extent",total);}
+        const BYTE *book=(atlas?vaultArt:prelit)+off;
+        p=book+2048+skip;
+        if(vq)memcpy(t->book,book,2048);
+        else{
+            // Use the same baked texels for RGB565. Keep the source alive for readback.
+            static BYTE decoded[7][175000];
+            int id=atlas?6:index==8?4:index==9?5:index-2;
+            if(id<0||id>=7||total>sizeof(decoded[0])){free(data);free(linear);return error("lit RGB extent",total);}
+            BYTE *dst=decoded[id];
+            for(level=0;level<t->levels;level++){
+                unsigned side=w>>level;
+                WORD *pixels=(WORD*)dst;
+                for(unsigned y=0;y<side;y++)for(unsigned x=0;x<side;x++){
+                    unsigned code=p[(y/2)*((side+1)/2)+x/2];
+                    pixels[y*side+x]=((const WORD*)book)[4*code+2*(y&1)+(x&1)];
+                }
+                p+=levelBytes(side,1);dst+=levelBytes(side,0);
+            }
+            p=decoded[id];
+        }
     }else{
     p=bank+(vq?vqOffset[index]:rgbOffset[index]);
     if(vq){memcpy(t->book,p,2048);p+=2048;}
@@ -489,7 +495,6 @@ static void quad(C3D_VTCF *v,float x,float y,float right,float bottom,float z,un
         v[i].s=u*v[i].w;v[i].t=t*v[i].w;v[i].r=(float)((rgb>>16)&255);v[i].g=(float)((rgb>>8)&255);v[i].b=(float)(rgb&255);v[i].a=alpha;
     }v[5]=v[3];v[4]=v[2];v[3]=v[0];
 }
-static int trimSetup();
 static int baseState(const Test *c,Texture *t)
 {
     C3D_COLOR fog;SET_CIF_COLOR(fog,32,64,192,c->id==459||c->id==617?255:c->id==458||c->id==190?128:0);
@@ -497,12 +502,12 @@ static int baseState(const Test *c,Texture *t)
        !val(C3D_ERS_TMAP_EN,t!=NULL)||!val(C3D_ERS_ALPHA_SRC,C3D_EASRC_ONE)||!val(C3D_ERS_ALPHA_DST,C3D_EADST_ZERO)||
        !val(C3D_ERS_Z_MODE,c->depth?C3D_EZMODE_TESTON_WRITEZ:C3D_EZMODE_OFF))return 0;
     if(c->depth && !val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_LEQUAL))return 0;
-    int trim=trimSetup();
-    if(!trim&&(dev.info.u32CIFCaps1&C3D_CAPS1_FOG)){if(!state(C3D_ERS_FG_CLR,&fog)||!val(C3D_ERS_FOG_EN,c->id==616||c->id==617))return 0;}
-    if((fillCase==F_NODITHER||fillCase==F_NODITHERTEST)&&!val(C3D_ERS_DITHER_EN,fill==F_OFF))return 0;
+    // Vault binds its own fog and first texture before any scene draw.
+    int sceneState=c->scene==2&&lateSky();
+    if(!sceneState&&(dev.info.u32CIFCaps1&C3D_CAPS1_FOG)){if(!state(C3D_ERS_FG_CLR,&fog)||!val(C3D_ERS_FOG_EN,c->id==616||c->id==617))return 0;}
     if(c->dither>=0 && !val(C3D_ERS_DITHER_EN,c->dither))return 0;
-    if(t && ((!trim&&!state(C3D_ERS_TMAP_SELECT,&t->handle))||!val(C3D_ERS_TMAP_FILTER,fill?fillFilter():c->filter)||!val(C3D_ERS_TMAP_LIGHT,c->light)||
-       !val(C3D_ERS_TMAP_TEXOP,c->texop)||!val(C3D_ERS_TMAP_PERSP_COR,fill?fillPerspective():c->perspective)))return 0;
+    if(t && ((!sceneState&&!state(C3D_ERS_TMAP_SELECT,&t->handle))||!val(C3D_ERS_TMAP_FILTER,c->filter)||!val(C3D_ERS_TMAP_LIGHT,c->light)||
+       !val(C3D_ERS_TMAP_TEXOP,c->texop)||!val(C3D_ERS_TMAP_PERSP_COR,c->perspective)))return 0;
     if(c->blend){unsigned src=1,dst=1;
         if(c->blend==1){src=4;dst=5;}if(c->blend==2){src=2;dst=0;}if(c->blend==4)src=4;
         if(!val(C3D_ERS_ALPHA_SRC,src)||!val(C3D_ERS_ALPHA_DST,dst))return 0;
@@ -513,8 +518,13 @@ static int beginRender(void)
     C3D_EC ec=api.RenderBegin(dev.context);if(ec)return error("RenderBegin",ec);dev.active=1;return 1;
 }
 static C3D_TLVERTEX packedTL[1536];
-static int submit(int offset,int count,int drawAPI=0)
+static int submit(int offset,int count,int drawAPI=0,void **source=NULL)
 {
+    if(source&&diagnostic==TL_MODE){
+        if(count>1536)return error("TL batch overflow",count);
+        memcpy(vertexPointers,source,count*sizeof(void*));source=NULL;
+    }
+    void **batch=source?source:vertexPointers+offset;
     if(recording)recording->calls++;
     double stamp=currentMaterial?nowMS():0.;
     C3D_EC ec;
@@ -534,9 +544,9 @@ static int submit(int offset,int count,int drawAPI=0)
         drawAPI=2;
     }
     if(drawAPI==1 && api.RenderPrimStrip)ec=api.RenderPrimStrip(vertices+offset,count);
-    else if(drawAPI==2 && api.RenderPrimMesh)ec=api.RenderPrimMesh(vertexPointers+offset,meshIndices,count);
-    else ec=api.RenderPrimList(vertexPointers+offset,count);
-    if(currentMaterial)measureDraw(vertexPointers+offset,count,nowMS()-stamp);
+    else if(drawAPI==2 && api.RenderPrimMesh)ec=api.RenderPrimMesh(batch,meshIndices,count);
+    else ec=api.RenderPrimList(batch,count);
+    if(currentMaterial)measureDraw(batch,count,nowMS()-stamp);
     return ec?error("RenderPrim",ec):1;
 }
 static void geometry(const Test *c,int validation)
@@ -699,79 +709,44 @@ static int inView(V center,float radius){
     return p.z+radius>=.55f && fabs(p.x)*382<=320*p.z+500*radius &&
         fabs(p.y)*382<=240*p.z+452*radius;
 }
-// Only solid, previously emitted convex quads may hide later faces.
-// Require a strict depth gap and an interior margin on every edge.
-struct Blocker { float x[4],y[4],c[4],farZ; };
-static Blocker blocks[8];
-static int blockCount,culled;
-static int hidden(const C3D_VTCF *v,int n,int m){
-    float nearZ=v[0].z,farZ=nearZ;
-    for(int j=1;j<n;j++){if(v[j].z<nearZ)nearZ=v[j].z;if(v[j].z>farZ)farZ=v[j].z;}
-    for(int k=0;k<blockCount;k++){
-        const Blocker &b=blocks[k];
-        if(nearZ<=b.farZ+4)continue;
-        int inside=1;
-        for(int i=0;i<4&&inside;i++)for(int p=0;p<n;p++)
-            if(b.x[i]*v[p].x+b.y[i]*v[p].y<=b.c[i]){inside=0;break;}
-        if(inside){culled++;return 1;}
-    }
-    if(n==4&&blockCount<8&&m>0&&m<=11&&m!=5&&m!=6){
-        float a=0;
-        for(int h=0;h<4;h++)a+=v[h].x*v[(h+1)%4].y-v[h].y*v[(h+1)%4].x;
-        if(fabs(a)>width*height*.06f){
-            Blocker &b=blocks[blockCount];float sign=a>0?1.f:-1.f;
-            b.farZ=farZ;
-            for(int e=0;e<4;e++){
-                b.x[e]=sign*(v[e].y-v[(e+1)%4].y);
-                b.y[e]=sign*(v[(e+1)%4].x-v[e].x);
-                b.c[e]=b.x[e]*v[e].x+b.y[e]*v[e].y+(float)(fabs(b.x[e])+fabs(b.y[e]));
-            }
-            blockCount++;
-        }
-    }
-    return 0;
-}
+static int culled;
 static void project(C3D_VTCF &v,V p,float w,const Point &q){
         v.x=width*clamp(.5f+(382.0f/640)*p.x*w);v.y=height*clamp(.5f-(382.0f/480)*p.y*w);
         v.z=63500-34500*w;v.w=.5f*w;v.s=q.u*v.w;v.t=q.v*v.w;
 }
 #include "route.h"
-#include "live.h"
 static float emission=1;
+#ifdef ROUTE_COMPILER
+enum { buildingRoute=1 };
+#else
+enum { buildingRoute=0 };
+#endif
 static int fastFaces,fallbackFaces;
 static inline void expandQuad(int m,C3D_VTCF *projFast){
-    if((pathFlags&PULSE)&&!partialFan){
+    if(fixedView&&!partialFan){
         if(emitFullQuad(m,projFast))return;
     }
     float eps=.45f*(width*height/307200.0f);
-    if(!partialFan&&(pathFlags&CORE)&&m!=10&&behindCore(projFast,4)){culled++;return;}
     int mask=0;
     for(int h=2;h<4;++h){
         float area=(projFast[h-1].x-projFast[0].x)*(projFast[h].y-projFast[0].y)-(projFast[h-1].y-projFast[0].y)*(projFast[h].x-projFast[0].x);
         if(area<=-eps||area>=eps){
-            if((pathFlags&THIN)&&!partialFan&&area>-6&&area<6&&
-               subpixel(projFast[0],projFast[h-1],projFast[h])){culled++;continue;}
             mask|=1<<(h-2);
         }
     }
     // Expand the projected quad in place, after both area tests.
     if(mask==3){
-        if((pathFlags&POINTERS)&&!partialFan){
-            if(pathFlags&DIRECT_LIST){
-                void **p=refs[m]+count[m];
-                p[0]=p[3]=projFast;p[1]=projFast+1;
-                p[2]=p[4]=projFast+2;p[5]=projFast+3;
-            }else{
-                int tri=count[m]/3;
-                pairs[m][tri>>5]|=1u<<(tri&31);
-            }
+        if(!partialFan&&!buildingRoute){
+            void **p=refs[m]+count[m];
+            p[0]=p[3]=projFast;p[1]=projFast+1;
+            p[2]=p[4]=projFast+2;p[5]=projFast+3;
             count[m]+=6;return;
         }
-        if(pathFlags&DIRECT_LIST)contiguous(m,count[m],6);
+        contiguous(m,count[m],6);
         projFast[5]=projFast[3];projFast[4]=projFast[2];projFast[3]=projFast[0];
         count[m]+=6;
     }else if(mask){
-        if(pathFlags&DIRECT_LIST)contiguous(m,count[m],3);
+        contiguous(m,count[m],3);
         if(mask==2){projFast[1]=projFast[2];projFast[2]=projFast[3];}
         count[m]+=3;
     }
@@ -795,10 +770,7 @@ static void litQuad(const Surface &f,const Cached **cv,C3D_VTCF *out){
 template<int interior> static int emitCachedFace(const Surface &f){
     if(cpu)cpuPart(CPU_CACHE);
     const Cached *cv0,*cv1,*cv2,*cv3;
-    if(interior&&(pathFlags&TRANSFORM)){
-        cv0=transformed+f.index[0];cv1=transformed+f.index[1];
-        cv2=transformed+f.index[2];cv3=transformed+f.index[3];
-    }else{
+    {
         cv0=cachedIndex<interior>(f.index[0]);cv1=cachedIndex<interior>(f.index[1]);
         cv2=cachedIndex<interior>(f.index[2]);cv3=cachedIndex<interior>(f.index[3]);
     }
@@ -809,107 +781,59 @@ template<int interior> static int emitCachedFace(const Surface &f){
         if(cv0->clip|cv1->clip|cv2->clip|cv3->clip){if(cpu)cpuPart(0);fallbackFaces++;return 0;}
     }
     int m=f.material;
-    if(renderer==4){
-        const V &a=route.point[f.index[0]].world;
-        if(m==2)m=a.x<0?15:16;
-        else if(m==3&&a.y<.12f&&f.us==2)m=a.x<0?17:18;
-    }
     if(count[m]+6>12288){overflow=1;if(cpu){cpu->faces++;cpuPart(0);}fastFaces++;return 1;}
     const Cached *cv[4]={cv0,cv1,cv2,cv3};
-    if(pathFlags&MATERIALS){
-        C3D_VTCF *dst=list[m]+count[m];
-        if(m==6||m==7||m==10||m==5||m==13||m==26||m==24||m==27)materialQuad(f,cv,dst);
-        else litQuad(f,cv,dst);
-        expandQuad(m,dst);fastFaces++;return 1;
-    }
-    float u0=f.du,u1=f.du+f.us,v0=f.dv,v1=f.dv+f.vs;
-    float uvs[4][2]={{u0,v0},{u1,v0},{u1,v1},{u0,v1}};
-    unsigned col=f.tint;
-    float cr=(float)((col>>16)&255),cg=(float)((col>>8)&255),cb=(float)(col&255);
-    int lit=(m!=6&&m!=7&&m!=10&&m!=5&&m!=13&&m!=26&&m!=24&&m!=27);
-    C3D_VTCF *projFast=list[m]+count[m];
-    int h;
-    if(cpu){
-        cpu->faces++;cpuPart(3);
-        for(h=0;h<4;++h){
-            const Cached &s=*cv[h];
-            C3D_VTCF &v=projFast[h];
-            v.x=s.sx;v.y=s.sy;v.z=s.sz;v.w=s.hw;
-            v.s=uvs[h][0]*v.w;v.t=uvs[h][1]*v.w;
-        }
-        cpuPart(4);
-        for(h=0;h<4;++h){
-            const Cached &s=*cv[h];
-            C3D_VTCF &v=projFast[h];
-            v.r=cr;v.g=cg;v.b=cb;
-            if(lit){
-                float sh=s.shade;
-                v.r*=sh;v.g*=sh*.96f;v.b*=.62f+sh*.38f;
-            }
-            v.a=s.alpha;
-        }
-        cpuPart(5);
-    }else{
-        for(h=0;h<4;++h){
-            const Cached &s=*cv[h];
-            C3D_VTCF &v=projFast[h];
-            v.x=s.sx;v.y=s.sy;v.z=s.sz;v.w=s.hw;
-            v.s=uvs[h][0]*v.w;v.t=uvs[h][1]*v.w;
-            v.r=cr;v.g=cg;v.b=cb;
-            if(lit){
-                float sh=s.shade;
-                v.r*=sh;v.g*=sh*.96f;v.b*=.62f+sh*.38f;
-            }
-            v.a=s.alpha;
-        }
-    }
-#ifdef ROUTE_COMPILER
-    if(occluded(projFast,4)){if(cpu)cpuPart(0);fastFaces++;return 1;}
-#endif
-    if((tune&OCC)&&hidden(projFast,4,m)){if(cpu)cpuPart(0);fastFaces++;return 1;}
-    expandQuad(m,projFast);
+    if(cpu){cpu->faces++;cpuPart(3);}
+    C3D_VTCF *dst=list[m]+count[m];
+    if(m==6||m==7||m==10||m==5||m==13||m==26||m==24||m==27)materialQuad(f,cv,dst);
+    else litQuad(f,cv,dst);
+    expandQuad(m,dst);fastFaces++;
     if(cpu)cpuPart(0);
-    fastFaces++;
     return 1;
 }
-#include "rim.h"
+#include "ring.h"
 struct RingQuad {V a,b,c,d;unsigned color;};
 static RingQuad *ringWrite;
 static int smallSprite(const V&,const V&,const V&,const V&,float,unsigned,float);
 static Point spriteView[4];
+static unsigned char spriteClip;
 static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs=1,float du=0,float dv=0){
 #ifdef ROUTE_COMPILER
     if(compiling){recordFace(m,a,b,c,d,col,us,vs,du,dv);return;}
     if(bakingMirror){bakeReflection(m,a,b,c,d,col,us,vs,du,dv);return;}
 #else
-    int projectedSprite=m==6&&(pathFlags&SPRITES)&&emission==1;
+    int projectedSprite=m==6&&fixedView&&emission==1;
     if(projectedSprite&&smallSprite(a,b,c,d,us,col,du))return;
     if(ringWrite){
         ringWrite->a=a;ringWrite->b=b;ringWrite->c=c;ringWrite->d=d;
         ringWrite->color=col;ringWrite++;
     }
+#ifdef COMPUTE_VISIBILITY
+    SourceRange reflected(1,mirror?mirrorOrdinal:-1,m);
+#endif
     if(mirrorMask||emptyMask){
+        if(early&&mirrorOrdinal<256&&omitted(early->reflection,mirrorOrdinal)){mirrorOrdinal++;culled++;return;}
         int ordinal=mirrorOrdinal++;
         if(ordinal<256&&(((mirrorMask?mirrorMask[ordinal>>3]:0)|
                           (emptyMask?emptyMask[ordinal>>3]:0))&(1<<(ordinal&7)))){culled++;return;}
     }
 #endif
     FaceClock timer(batchFace!=NULL);
-    if(renderer&&mirror){
-        if(!(pathFlags&PULSE)){
-            if(outsideWater(a)&outsideWater(b)&outsideWater(c)&outsideWater(d)){culled++;return;}
-        }else{
+    if(sunVault()&&mirror){
+        // The compiler calls this same test before setting emptyMask.
+        // A surviving indexed reflection has already passed the test.
+#ifdef ROUTE_COMPILER
+        {
+#else
+        if(!emptyMask||mirrorOrdinal>256){
+#endif
             int outside=outsideWater(a);
             if(outside)outside&=outsideWater(b);
             if(outside)outside&=outsideWater(c);
             if(outside&&(outside&outsideWater(d))){culled++;return;}
         }
     }
-    if(renderer==4&&!mirror){
-        if(m==2)m=a.x<0?15:16;
-        if(m==3&&a.y<.12f&&us==2)m=a.x<0?17:18;
-    }
-    if(advanced()&&(m==6||m==26)){
+    if(sunVault()&&(m==6||m==26)){
         du=.03125f+(m==26?.5f:0)+du*.4375f;dv=.03125f+dv*.4375f;
         us*=.4375f;vs*=.4375f;m=6;
     }
@@ -929,22 +853,22 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
         if(clipAnd)return;
     }
 #ifndef ROUTE_COMPILER
-    else if(projectedSprite&&(pathFlags&PULSE)){
+    else if(projectedSprite&&(fixedView)){
         for(i=0;i<4;i++)q[i].p=spriteView[i].p;
     }
 #endif
     else if(reuse){
         sharedRing(m,a,b,c,d,q);
-        if(m==24&&(pathFlags&WELD)&&frontRing(col))return;
-        if(m==1&&(pathFlags&PULSE)&&sideRing())return;
+        if(m==24&&fixedView&&frontRing(col))return;
+        if(m==1&&(fixedView)&&sideRing())return;
     }
     else{
-    if(pathFlags&PULSE){
-        if(mirror){a.y=-a.y;b.y=-b.y;c.y=-c.y;d.y=-d.y;}
-        camera87(a,q[0].p);camera87(b,q[1].p);camera87(c,q[2].p);camera87(d,q[3].p);
-    }else{
-        q[0].p=camera(a);q[1].p=camera(b);q[2].p=camera(c);q[3].p=camera(d);
-    }
+        if(fixedView){
+            if(mirror){a.y=-a.y;b.y=-b.y;c.y=-c.y;d.y=-d.y;}
+            camera87(a,q[0].p);camera87(b,q[1].p);camera87(c,q[2].p);camera87(d,q[3].p);
+        }else{
+            q[0].p=camera(a);q[1].p=camera(b);q[2].p=camera(c);q[3].p=camera(d);
+        }
     }
     if(cpu)cpuPart(2);
     if(q[0].p.z<.55f&&q[1].p.z<.55f&&q[2].p.z<.55f&&q[3].p.z<.55f)return;
@@ -952,7 +876,7 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     q[0].v=q[1].v=dv;q[2].v=q[3].v=dv+vs;
     // Clip large billboards as octagons. Interpolate UVs on the original
     // edges so the central highlight stays the same size.
-    if(renderer&&m==6&&us<(advanced()?.4375f:1.f)&&q[0].p.z>.55f&&(q[1].p.x-q[0].p.x)>q[0].p.z*(fill==F_CORNERS?.04f:.12f)){
+    if(sunVault()&&m==6&&us<.4375f&&q[0].p.z>.55f&&(q[1].p.x-q[0].p.x)>q[0].p.z*.12f){
         for(i=0;i<8;i++){
             Point &left=q[i/2],&right=q[(i/2+1)%4],&o=tmp[1][i];
             float f=(i&1)?.74f:.26f;
@@ -960,7 +884,7 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
             o.u=left.u+(right.u-left.u)*f;o.v=left.v+(right.v-left.v)*f;
         }
         q=tmp[1];n=8;clipOr=31;
-        if(pathFlags&PULSE){
+        if(fixedView){
             // A convex combination stays inside the outer frustum.
             for(int j=0;j<4&&safeInterior(tmp[0][j].p);j++){}
             if(j==4)clipOr=0;
@@ -968,6 +892,10 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     }
     // The lily-pad fan uses a repeated fourth vertex.
     if(extended&&city==4&&m==3&&a.x==d.x&&a.y==d.y&&a.z==d.z)n=3;
+#ifndef ROUTE_COMPILER
+    if(projectedSprite&&n==4)clipOr=spriteClip;
+    else
+#endif
     if(!batchFace&&n<=4){
         unsigned char clipAnd=31;
         clipOr=0;
@@ -992,10 +920,6 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
 #endif
             intact=0;
             Point *dst=q==tmp[0]?tmp[1]:tmp[0];int k=0;
-            if((pathFlags&TOPOLOGY)&&n<=8){
-                n=cutPolygon(dst,q,n,distances);q=dst;if(n<3)return;
-                continue;
-            }
             for(i=0;i<n;++i){
                 int j=i?i-1:n-1;
                 if((distances[i]>=0)!=(distances[j]>=0)){
@@ -1009,33 +933,18 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
         }
     }
     if(cpu)cpuPart(5);
-    // Derive the second set of texture coordinates from the original face,
-    // independent of its base material tiling. Preserve the exact depth.
+    // Sun Vault already contains lighting. Other scenes share the same
+    // submission loop and supply a separate lightmap for walls and floors.
     int lm=0;
-    float lu=0,lv=0,ls=1,lt=1;
-    if(city){
-        if(m==9||m==3)lm=15+((int)fabs(a.z*.1f)+int(a.x>0)*3)%9;
-    }else if(renderer){lm=0;}else if(m==3&&a.y<.12f&&us==2){
-        lm=a.x<0?23:15;
-        lv=(a.z+14)/72;lt=4.0f/72;
-    }else if((m==3||m==4)&&a.y>5.7f&&a.y<11.8f&&us==1){
-        lm=16;
-        lu=(float)atan2(a.y-5.8f,a.x)/pi;
-        if(lu<0)lu=0;
-        static const int arcs[]={5,9,14,28};ls=1.0f/arcs[choice[GEOM]];
-    }else if(m==4)lm=us==2?17:18;
-    else if(m==2)lm=19;
-    else if(m==9)lm=20;
-    else if(m==8){lm=21;lu=du;ls=us;}
-    else if(m==3)lm=22;
-    if(renderer||mirror||!lightCount)lm=0;
-    // Slot 11 is used only by the title page, never by world geometry.
-    if((tune&BAKE)&&lm==19&&us==1&&vs==1&&du==0&&dv==0){m=11;lm=0;}
+    if(city&&!mirror&&lightCount&&(m==9||m==3))
+        lm=15+((int)fabs(a.z*.1f)+int(a.x>0)*3)%9;
     if(count[m]+3*(n-2)>12288){overflow=1;return;}
     if(lm&&count[lm]+3*(n-2)>12288){overflow=1;return;}
     C3D_VTCF scratch[16];
-    int direct=advanced()&&n==4&&!lm;
-    C3D_VTCF *proj=direct?list[m]+count[m]:scratch;
+    int direct=!buildingRoute&&sunVault()&&n==4&&!lm&&count[m]+6<=12288;
+    // Project clipped fans straight into their final shared storage.
+    int fan=!direct&&fixedView&&!lm&&!partialFan&&n>3&&fanUsed+n<=16384;
+    C3D_VTCF *proj=direct?list[m]+count[m]:fan?fanStore+fanUsed:scratch;
     if(cpu){
         cpuPart(3);
         for(int h=0;h<n;h++)project(proj[h],q[h].p,1/q[h].p.z,q[h]);
@@ -1047,7 +956,7 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     float invUs=lm?1.0f/us:0.0f,invVs=lm?1.0f/vs:0.0f;
     for(i=0;i<n;++i){
         C3D_VTCF &v=proj[i];V p=q[i].p;float w=1.0f/p.z;
-        int weld=reuse&&intact&&m==1&&(pathFlags&WELD);
+        int weld=reuse&&intact&&m==1&&fixedView;
         if(reuse&&intact){
             const Endpoint &e=*corners[i];
             v.x=e.x;v.y=e.y;v.z=e.z;v.w=e.w;v.s=q[i].u*e.w;v.t=q[i].v*e.w;
@@ -1057,7 +966,7 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
                 v.r=e.red;v.g=e.green;v.b=e.blue;v.a=e.alpha;
                 continue;
             }
-        }else if((pathFlags&PULSE)&&intact){
+        }else if(fixedView&&intact){
             insideProjection(v,p,w);
             v.s=q[i].u*v.w;v.t=q[i].v*v.w;
         }else if(!cpu)project(v,p,w,q[i]);
@@ -1104,31 +1013,27 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
 #ifdef ROUTE_COMPILER
     if(!mirror&&m!=6&&occluded(proj,n))return;
 #endif
-    if((tune&OCC)&&hidden(proj,n,m))return;
     if(direct){expandQuad(m,proj);return;}
-    if((pathFlags&CORE)&&!partialFan&&m!=10&&behindCore(proj,n)){culled++;return;}
-    // Store a clipped polygon once. Each retained triangle references
-    // its center and adjacent corners, including across batch boundaries.
-    int fan=(pathFlags&FAN)&&!partialFan&&n>3&&fanUsed+n<=16384;
-    C3D_VTCF *fanBase=fanStore+fanUsed;
-    if(fan){memcpy(fanBase,proj,n*sizeof(*proj));fanUsed+=n;}
+    C3D_VTCF *fanBase=proj;
+    if(fan)fanUsed+=n;
     for(i=2;i<n;++i){
         float area=(proj[i-1].x-proj[0].x)*(proj[i].y-proj[0].y)-(proj[i-1].y-proj[0].y)*(proj[i].x-proj[0].x);
-        float epsilon=advanced()?.45f*(width*height/307200.f):.45f;
+        float epsilon=sunVault()?.45f*(width*height/307200.f):.45f;
         if(area>-epsilon&&area<epsilon)continue;
         if(fan){
             void **ptr=refs[m]+count[m];C3D_VTCF *base=fanBase;
             ptr[0]=base;ptr[1]=base+i-1;ptr[2]=base+i;count[m]+=3;
             continue;
         }
-        if(pathFlags&DIRECT_LIST)contiguous(m,count[m],3);
+        contiguous(m,count[m],3);
         C3D_VTCF *v=list[m]+count[m];v[0]=proj[0];v[1]=proj[i-1];v[2]=proj[i];count[m]+=3;
         if(lm){
+            contiguous(lm,count[lm],3);
             C3D_VTCF *out=list[lm]+count[lm];
             for(int h=0;h<3;++h){
                 out[h]=v[h];
-                out[h].s=lu*v[h].w+ls*(v[h].s-du*v[h].w)*invUs;
-                out[h].t=lv*v[h].w+lt*(v[h].t-dv*v[h].w)*invVs;
+                out[h].s=(v[h].s-du*v[h].w)*invUs;
+                out[h].t=(v[h].t-dv*v[h].w)*invVs;
                 out[h].r=out[h].g=out[h].b=out[h].a=255.0f;
             }
             count[lm]+=3;
@@ -1152,9 +1057,10 @@ static void slab(int m,float x,float y,float z,float w,float h,float d,unsigned 
 // Fuse coincident additive sprites before clipping and rasterization.
 struct Halo{V p;float w,h;unsigned col;};
 static Halo halos[1024];
-static int haloCount;
+static int haloCount,firstParticle,mergeOrdinal;
+static BYTE *mergeTrace;
 // Keep the original operation order for camera rounding, atlas UVs and fog.
-// Fall back to the polygon path for clipped or octagonal sprites.
+// Fall back to the polygon path for clipped or borderline sprites.
 // VC6 otherwise adds the unrounded atlas offsets in x87 registers.
 static float atlasEnd(float lo,float span){
     float result;
@@ -1166,83 +1072,116 @@ static float atlasEnd(float lo,float span){
     return result;
 }
 static int smallSprite(const V &a0,const V &a1,const V &a2,const V &a3,float uv,unsigned col,float offset){
-    Point tmp[4],*q=(pathFlags&PULSE)?spriteView:tmp;
-    if(pathFlags&DIRECT_LIST){
+    Point *q=spriteView;
+    {
         camera87(a0,q[0].p);camera87(a1,q[1].p);
         camera87(a2,q[2].p);camera87(a3,q[3].p);
-    }else{
-        q[0].p=camera(a0);q[1].p=camera(a1);
-        q[2].p=camera(a2);q[3].p=camera(a3);
     }
-    if(fill==F_REJECT&&(pointClip(q[0].p)&pointClip(q[1].p)&pointClip(q[2].p)&pointClip(q[3].p)))return 1;
-    if(q[1].p.x-q[0].p.x>q[0].p.z*(fill==F_CORNERS?.04f:.12f))return 0;
-    for(int i=0;i<4;i++)if(pointClip(q[i].p))return 0;
-    if(count[6]+6>12288){overflow=1;return 1;}
+    unsigned char c0=pointClip(q[0].p),c1=pointClip(q[1].p);
+    unsigned char c2=pointClip(q[2].p),c3=pointClip(q[3].p);
+    if(c0&c1&c2&c3)return 1;
+    spriteClip=BYTE(c0|c1|c2|c3);
+    if(spriteClip)return 0;
+    int octagon=q[1].p.x-q[0].p.x>q[0].p.z*.12f;
+    if(octagon&&(uv>=1||partialFan||fanUsed+8>16384||
+        !safeInterior(q[0].p)||!safeInterior(q[1].p)||!safeInterior(q[2].p)||!safeInterior(q[3].p)))return 0;
+    int i;
+    if(count[6]+(octagon?18:6)>12288){overflow=1;return 1;}
     float lo=.03125f+offset*.4375f,scale=uv*.4375f;
     q[0].u=q[3].u=q[0].v=q[1].v=lo;
     q[1].u=q[2].u=q[2].v=q[3].v=atlasEnd(lo,scale);
-    C3D_VTCF *out=list[6]+count[6];
-    for(i=0;i<4;i++){
+    // Large unclipped glow. Keep the same eight edge interpolations
+    // and fan origin, without re-entering the general material loop.
+    Point cut[8];
+    if(octagon){
+        for(i=0;i<8;i++){
+            const Point &a=q[i/2],&b=q[(i/2+1)&3];
+            float t=(i&1)?.74f:.26f;
+            cut[i].p=a.p+(b.p-a.p)*t;
+            cut[i].u=a.u+(b.u-a.u)*t;
+            cut[i].v=a.v+(b.v-a.v)*t;
+        }
+        q=cut;
+    }
+    int cornersUsed=octagon?8:4;
+    C3D_VTCF *out=octagon?fanStore+fanUsed:list[6]+count[6];
+    const float red=float((col>>16)&255),green=float((col>>8)&255),blue=float(col&255);
+    for(i=0;i<cornersUsed;i++){
         C3D_VTCF &v=out[i];V a=q[i].p;
-        if(pathFlags&PULSE){
+        {
             insideProjection(v,a,1.f/a.z);
             v.s=q[i].u*v.w;v.t=q[i].v*v.w;
-        }else project(v,a,1.f/a.z,q[i]);
-        v.r=float((col>>16)&255);v.g=float((col>>8)&255);v.b=float(col&255);
+        }
+        v.r=red;v.g=green;v.b=blue;
         v.a=.74f*clamp((a.z-12.f)*(1.f/55.f));
     }
     // Match face()'s float store before x87 alpha conversion.
-    for(i=0;i<4;i++)out[i].a=255.f*(1.f-out[i].a);
+    for(i=0;i<cornersUsed;i++)out[i].a=255.f*(1.f-out[i].a);
+    if(octagon){
+        for(i=2;i<8;i++){
+            float area=(out[i-1].x-out[0].x)*(out[i].y-out[0].y)-(out[i-1].y-out[0].y)*(out[i].x-out[0].x);
+            if(area>-.45f&&area<.45f)continue;
+            void **r=refs[6]+count[6];
+            r[0]=out;r[1]=out+i-1;r[2]=out+i;count[6]+=3;
+        }
+        fanUsed+=8;
+        return 1;
+    }
     expandQuad(6,out);
     return 1;
 }
 static void sprite(V p,float w,float h,unsigned col){
     if(!rich||mirror)return;
+    // Match the reference x87 evaluation. Height stays at 53 bits
+    // until projection onto U. Width and both axes round to floats.
+    double vertical=h;
     float uv=1;
-    if(renderer){
+    if(sunVault()){
         float z=camera(p).z;
         if(z<.55f||w<z*.0015f)return;
         float scale=.44f*z/(w>h?w:h);
-        if(scale<1){w*=scale;h*=scale;}
+        if(scale<1){w*=scale;vertical*=scale;}
         // A small hot core is sufficient for distant lamps.
-        uv=.43f+.23f*reach(z,16,24);w*=uv;h*=uv;
+        uv=.43f+.23f*reach(z,16,24);w*=uv;vertical*=uv;
         // Tiny distant motes use a constant hot texel and vertex colour.
         if(z>20&&w<z*.004f){uv=0;col=dimRGB(col,.48f);}
-    }else if(tune&GLOW){uv=.69f;w*=uv;h*=uv;}
-    V x=R*w,y=U*h;face(6,p-x+y,p+x+y,p+x-y,p-x-y,col,uv,uv,(1-uv)*.5f,(1-uv)*.5f);
-}
-// Keep crop arithmetic out of sprite(). Even a dormant branch there
-// changes VC6 x87 rounding of uncropped billboard corners.
-static void croppedHalo(const Halo &b){
-    V p=b.p;float w=b.w,h=b.h;
-    float z=camera(p).z;
-    if(z<.55f||w<z*.0015f)return;
-    float uv=.43f+.23f*reach(z,16,24);
-    if(uv<=.6f||(z>20&&w*uv<z*.004f)){sprite(p,w,h,b.col);return;}
-    float scale=.44f*z/(w>h?w:h);
-    if(scale<1){w*=scale;h*=scale;}
-    uv*=.88f;
-    V x=R*(w*uv),y=U*(h*uv);
-    face(6,p-x+y,p+x+y,p+x-y,p-x-y,b.col,uv,uv,(1-uv)*.5f,(1-uv)*.5f);
+    }
+    volatile float rx=R.x*w,ry=R.y*w,rz=R.z*w;
+    volatile float ux=float(U.x*vertical),uy=float(U.y*vertical),uz=float(U.z*vertical);
+    volatile float lx=p.x-rx,ly=p.y-ry,lz=p.z-rz;
+    volatile float hx=p.x+rx,hy=p.y+ry,hz=p.z+rz;
+    V a(lx+ux,ly+uy,lz+uz),b(hx+ux,hy+uy,hz+uz);
+    V c(float(double(p.x)+rx-ux),hy-uy,hz-uz),d(float(double(p.x)-rx-ux),ly-uy,lz-uz);
+    face(6,a,b,c,d,col,uv,uv,(1-uv)*.5f,(1-uv)*.5f);
 }
 static void glow(V p,float w,float h,unsigned col){
 #ifdef ROUTE_COMPILER
     if(compiling){recordFace(50,p,V(w,h,0),V(),V(),col,1,1,0,0);return;}
 #endif
-    if(!renderer){sprite(p,w,h,col);return;}
+    if(!sunVault()){sprite(p,w,h,col);return;}
     if(!rich||mirror)return;
+    // On the qualified route each nibble is zero for an append, or
+    // a backward distance to the original halo. Colour stays dynamic.
+    int seq=mergeOrdinal++,back=-1;
+#ifndef COMPUTE_VISIBILITY
+    if(mergeTrace&&seq<TRACE_LIMIT){
+        back=(mergeTrace[seq>>1]>>((seq&1)*4))&15;
+        if(back>12||back>haloCount)back=-1;
+    }
+#endif
     // A merge requires |dz| <= .2*w. Leave slack for rounding.
     float gap=.25f*w;
-    for(int j=haloCount-1;j>=0&&j>=haloCount-12;j--){
+    for(int j=back>=0?haloCount-back:haloCount-1;back&&j>=0&&j>=haloCount-12;j--){
         Halo &b=halos[j];
-        // A merge requires distance <= 0.2*w. A full-width depth gap
-        // alone excludes a lamp without evaluating the other components.
-        if(pathFlags&PULSE){
-            if(magnitude(b.p.z-p.z)>magnitude(gap))continue;
-        }else if((pathFlags&DIRECT_LIST)&&fabs(b.p.z-p.z)>w)continue;
+        if(back<0){
+        if(magnitude(b.p.z-p.z)>magnitude(gap))continue;
         if(fabs(b.w-w)>.28f*w||fabs(b.h-h)>.28f*h)continue;
         V delta=p-b.p;
         if(delta.x*delta.x+delta.y*delta.y+delta.z*delta.z>.04f*w*w)continue;
+        }
+#ifdef COMPUTE_VISIBILITY
+        if(mergeTrace&&seq<TRACE_LIMIT)mergeTrace[seq>>1]|=BYTE((haloCount-j)<<((seq&1)*4));
+#endif
         b.col=(sat((b.col>>16)+(col>>16),255)<<16)|
               (sat(((b.col>>8)&255)+((col>>8)&255),255)<<8)|sat((b.col&255)+(col&255),255);
         return;
@@ -1286,7 +1225,7 @@ static void arch(float z){
         initArch=1;
     }
     int gi=choice[GEOM];
-    if((tune&LOD)&&fabs(z-eye.z)>19&&gi>1)gi=1;
+    if(fabs(z-eye.z)>19&&gi>1)gi=1;
     int slices=steps[gi];
     float z0=z-.44f,z1=z+.44f,z2=z-.47f;
     for(int i=0;i<slices;++i){
@@ -1309,10 +1248,10 @@ static void buildSpire(){
 }
 #endif
 static void tower(float x,float z,float h,float w){
-    if((extended||(tune&LOD))&&!inView(V(x,h*.5f+4,z),h*.5f+8))return;
+    if(!inView(V(x,h*.5f+4,z),h*.5f+8))return;
     slab(9,x,0,z,w,h,w,0xdca8ca);slab(1,x,h,z,w*1.15f,.65f,w*1.15f);
     slab(7,x,h+.65f,z,w*.75f,1.8f,w*.75f);
-    int sides=((tune&LOD)&&camera(V(x,h,z)).z>33)?4:6;
+    int sides=(camera(V(x,h,z)).z>33)?4:6;
 #ifdef ROUTE_COMPILER
     for(int i=0;i<sides;++i){
         float a=sides==6?pi*i/3:pi*i/2,b=sides==6?pi*(i+1)/3:pi*(i+1)/2;
@@ -1335,6 +1274,15 @@ static void starburst(V p,float size,unsigned col){
 }
 // Cache the rounded world-space arguments before mirror rejection. The two
 // passes have separate transforms and may select different ring resolutions.
+// The fixed high-geometry preset has at most 32 segments per ring.
+// Keep generating highlights even when both supporting faces are hidden.
+static inline void ringPanel(int index,int m,const RingQuad &panel){
+#ifdef COMPUTE_VISIBILITY
+    SourceRange source(3,index,m);
+#endif
+    if(early&&omitted(route.visibility.ring[extended][frameIndex],index)){culled++;return;}
+    face(m,panel.a,panel.b,panel.c,panel.d,panel.color);
+}
 struct RingCache {
     RingQuad faces[2*96];
     float spec[96];
@@ -1363,32 +1311,30 @@ static void engine(){
     V o(0,5.1f+.36f*S(clockT*12),32);
     slab(2,0,0,32,2.6f,1.2f,2.6f);slab(1,0,1.2f,32,2.8f,.45f,2.8f);
     if(!mirror)face(27,V(-2.8f,1.66f,29.2f),V(2.8f,1.66f,29.2f),V(2.8f,1.66f,34.8f),V(-2.8f,1.66f,34.8f));
-    float distO=(tune&LOD)?camera(o).z:0.0f;
-    sharing=(pathFlags&RIM)&&!mirror;
+    float distO=camera(o).z;
+    sharing=fixedView&&!mirror;
     if(sharing){
         bank=0;
         for(int side=0;side<2;side++)for(int k=0;k<3;k++)rim[side][k].valid=0;
     }
     for(int l=0;l<3;++l){
         int gi=choice[GEOM];
-        if(tune&LOD){
-            if(distO>13.0f&&gi>1)gi=1;
-            if(distO>28.0f&&gi>0)gi=0;
-        }
+        if(distO>13.0f&&gi>1)gi=1;
+        if(distO>28.0f&&gi>0)gi=0;
         int rings=segments[gi];
         RingCache &cache=ringCache[l];
-        if((pathFlags&RINGS)&&!mirror&&cache.segments==rings){
+        if(fixedView&&!mirror&&cache.segments==rings){
             for(int j=0;j<rings;j++){
                 const RingQuad &front=cache.faces[2*j],&side=cache.faces[2*j+1];
                 float spec=cache.spec[j];
-                face(24,front.a,front.b,front.c,front.d,front.color);
+                ringPanel(l*64+2*j,24,front);
                 if(j%(rings/4)==0&&spec>.6f)starburst(front.a+U*.025f,(spec-.6f)*3.6f,0xffecb4);
-                face(1,side.a,side.b,side.c,side.d,side.color);
+                ringPanel(l*64+2*j+1,1,side);
                 if(j%(rings/8)==0)glow(front.a,.36f+.32f*spec,.36f+.32f*spec,0xffc13c);
             }
             continue;
         }
-        if((pathFlags&RINGS)&&mirror){cache.segments=rings;ringWrite=cache.faces;}
+        if(fixedView&&mirror){cache.segments=rings;ringWrite=cache.faces;}
         float t=clockT*(l+1)*3.6f+l*1.9f,tilt=.6f+l*.38f;
         V ex(C(t),0,S(t)),ey(-S(t)*C(tilt),S(tilt),C(t)*C(tilt));
         V thick(-S(t)*S(tilt)*.14f,-C(tilt)*.14f,C(t)*S(tilt)*.14f);
@@ -1452,11 +1398,11 @@ static void waterTile(float z){
 #ifdef ROUTE_COMPILER
     if(compiling){recordFace(53,V(z,0,0),V(),V(),V(),0,1,1,0,0);return;}
 #endif
-        float shift=renderer?.012f*S(clockT*34+z):clockT*2.0f;
-        face(5,V(-3.2f,0,z),V(3.2f,0,z),V(3.2f,0,z+4),V(-3.2f,0,z+4),0xc4faff,1,1,shift,renderer?clockT*.19f:clockT*3);
-        if(rich&&!renderer)face(13,V(-3.2f,.015f,z),V(3.2f,.015f,z),V(3.2f,.015f,z+4),V(-3.2f,.015f,z+4),0x79dfff,1.5f,1,3-shift*.61f,3-clockT*1.65f);
+    float shift=.012f*S(clockT*34+z);
+    face(5,V(-3.2f,0,z),V(3.2f,0,z),V(3.2f,0,z+4),V(-3.2f,0,z+4),0xc4faff,1,1,shift,clockT*.19f);
 }
 static void motesFX(){
+    firstParticle=haloCount;
     enum { MAX_MOTES = 448 };
     static int initMotes;
     static float s1[MAX_MOTES],c1[MAX_MOTES],s2[MAX_MOTES],c2[MAX_MOTES];
@@ -1470,8 +1416,8 @@ static void motesFX(){
     }
     int motes=112*atoi(value(PARTICLES))/100;
 #ifndef ROUTE_COMPILER
-    const BYTE *mask=advanced()&&frameIndex>=0&&width==640&&height==480&&
-        diagnostic!=LIVE&&diagnostic!=NO_PVS&&diagnostic!=NO_Z&&(visibility&2)?
+    const BYTE *mask=sunVault()&&frameIndex>=0&&width==640&&height==480&&
+        diagnostic!=LIVE&&diagnostic!=NO_PVS&&diagnostic!=NO_Z?
         route.moteSkip[extended][frameIndex]:NULL;
     int firstMote=haloCount;
 #endif
@@ -1484,6 +1430,13 @@ static void motesFX(){
             // their merge radius is below 0.04 world units.
             int separate=mask&&haloCount-firstMote>=12;
             if(separate&&(mask[i>>3]&(1<<(i&7))))continue;
+#ifndef COMPUTE_VISIBILITY
+            // Nothing can merge into these tail motes. Account for the
+            // ordinal without computing animation for an invisible sprite.
+            if(separate&&mergeTrace&&haloCount<early->halos&&omitted(early->sprite,haloCount)){
+                haloCount++;continue;
+            }
+#endif
 #endif
             float si1=i<MAX_MOTES?s1[i]:S(i*1.44f),ci1=i<MAX_MOTES?c1[i]:C(i*1.44f);
             float si2=i<MAX_MOTES?s2[i]:S(i*1.115f),ci2=i<MAX_MOTES?c2[i]:C(i*1.115f);
@@ -1505,23 +1458,47 @@ static void motesFX(){
 static void cachedWorld(){
     ++stamp;flickerC=C(clockT*7);flickerS=S(clockT*7);
     int reject=diagnostic==NO_PVS?0:32768;
-    if(reject&&width==640&&height==480&&diagnostic!=NO_Z&&(visibility&1))reject|=16384;
+    if(reject&&width==640&&height==480&&diagnostic!=NO_Z)reject|=16384;
     int *index=route.start[extended];
-    if((pathFlags&COMPACT)&&reject==0xc000){
+    if(reject==0xc000){
         int *shorter=compactStart[extended];
+#ifndef COMPUTE_VISIBILITY
+        if(early)shorter=visibleStart[extended];
+#endif
         culled+=(index[frameIndex+1]-index[frameIndex])-(shorter[frameIndex+1]-shorter[frameIndex]);
         index=shorter;reject=0;
     }
-    if(pathFlags&TRANSFORM)transformBatch(index[frameIndex],index[frameIndex+1]);
     const BYTE *planes=route.planes[extended][frameIndex];
     const BYTE *partial=route.partial[extended][frameIndex];
-    for(int i=index[frameIndex];i<index[frameIndex+1];i++){
+    int compact=index!=route.start[extended];
+    int tagged=index==visibleStart[extended];
+    int limit=index[frameIndex+1];
+    for(int i=index[frameIndex];i<limit;i++){
         int code=route.step[i];
+        if(tagged){
+            if(code&32768){planes+=code&255;partial+=(code>>8)&127;culled++;continue;}
+            if(code&16384){
+                if(cpu){cpu->faces++;cpuPart(CPU_CACHE);}
+                interiorQuad(code&FACE_ID);
+                if(cpu)cpuPart(0);
+                continue;
+            }
+        }
         if(code&reject){culled++;continue;}
         const Surface &f=route.face[code&FACE_ID];
         const V &a=route.point[f.index[0]].world,&b=route.point[f.index[1]].world;
-        if((pathFlags&DENSE)&&(code&INSIDE)&&!(code&8192)&&f.material<=9){
-            if(pathFlags&PULSE)pulseQuad(code&FACE_ID);else denseQuad(f);
+#ifdef COMPUTE_VISIBILITY
+        SourceRange command(0,i-index[frameIndex],f.material);
+#endif
+        if(!tagged&&early&&(code&32768)){
+            if(!(code&INSIDE))planes++;
+            if(code&8192)partial++;
+            culled++;continue;
+        }
+        if(fixedView&&(code&INSIDE)&&!(code&8192)&&f.material<=9){
+            if(cpu){cpu->faces++;cpuPart(CPU_CACHE);}
+            interiorQuad(code&FACE_ID);
+            if(cpu)cpuPart(0);
             continue;
         }
         switch(f.material){
@@ -1531,19 +1508,15 @@ static void cachedWorld(){
             case 53:waterTile(a.x);break;
             default:{
                 int mask=0,m=f.material,start=0;
-                if((code&8192)&&(pathFlags&PARTIAL)){
+                if((code&8192)&&reject==0&&compact){
                     mask=*partial++;
-                    if(renderer==4){
-                        if(m==2)m=a.x<0?15:16;
-                        else if(m==3&&a.y<.12f&&f.us==2)m=a.x<0?17:18;
-                    }
                     start=count[m];
                 }
                 partialFan=mask;
                 // Interior commands never need plane tests. Send boundary
                 // faces directly to the clipper to avoid a second cache walk.
-                if((pathFlags&INTERIOR)?(!(code&INSIDE)||!emitCachedFace<1>(f)):!emitCachedFace<0>(f)){
-                    if(pathFlags&EDGE_PLANES)activePlanes=*planes++;
+                if(compact?(!(code&INSIDE)||!emitCachedFace<1>(f)):!emitCachedFace<0>(f)){
+                    if(compact){activePlanes=*planes++;fallbackFaces++;}
                     batchFace=&f;
                     face(f.material,a,b,route.point[f.index[2]].world,route.point[f.index[3]].world,
                          f.tint,f.us,f.vs,f.du,f.dv);
@@ -1666,8 +1639,29 @@ static void travel(){
 #include "city.h"
 #include "flights.h"
 #include "jungle.h"
+// Hardware scissoring preserves the original setup, vertex order and
+// interpolants. Restrict it to masks certified for this exact view.
+static int scissored[30],missedWindows,depthBypass,waterBypass,repeated,readOnlyWater;
+static __inline int matchesWindow(const Window &w,int m){
+    return w.material==m||(m==6&&w.material==30)||(m==5&&w.material==31);
+}
+static const Window *viewWindows(){
+    if(!early||!(dev.info.u32CIFCaps1&C3D_CAPS1_SCISSOR))return NULL;
+    return route.visibility.windows[frameIndex];
+}
+static int setWindow(const Window *w){
+    C3D_RECT r;
+    if(w){
+        r.left=w->left;r.top=w->top;r.bottom=w->bottom;r.right=w->right;
+    }else{
+        r.left=r.top=0;r.bottom=height;r.right=width;
+    }
+    if(!state(C3D_ERS_SURF_SCISSOR,&r))return 0;
+    if(w)scissored[w->material]++;
+    return 1;
+}
 static int page(int m,float x,float y,float w,float h,float s,float t,float u,float v,unsigned rgb){
-    if(advanced()&&m==6){s=.03125f;t=.03125f;u=v=.4375f;}
+    if(sunVault()&&m==6){s=.03125f;t=.03125f;u=v=.4375f;}
     quad(vertices,x,y,x+w,y+h,64000,rgb,255,1,1);
     for(int j=0;j<6;++j){
         C3D_VTCF &p=vertices[j];float xx=p.x,yy=p.y;
@@ -1676,65 +1670,145 @@ static int page(int m,float x,float y,float w,float h,float s,float t,float u,fl
         vertexPointers[j]=&p;
     }
     trackMaterial(m==11?6:0,m,m);
-    tris+=2;return state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(m)].handle)&&submit(0,6);
+    int hidden=m==27&&early?early->sun:0;
+    if(hidden==3)return 1;
+    int n=hidden?3:6;
+    const Window *ws=m==27?viewWindows():NULL;
+    const Window *clip=ws&&ws[SUN_WINDOW].length?ws+SUN_WINDOW:NULL;
+    if(clip&&!setWindow(clip))return 0;
+    tris+=n/3;
+    int ok=state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(m)].handle)&&submit(hidden==1?3:0,n);
+    return (!clip||setWindow(NULL))&&ok;
 }
 static void reflectedWorld(){
         engine();
         // One reflected silhouette per nearby pier, no mirrored trim or lamps.
-        if(renderer>=2)for(int k=0;k<6;k++)for(int side=-1;side<=1;side+=2){
+        for(int k=0;k<6;k++)for(int side=-1;side<=1;side+=2){
             V foot(5.2f*side,0,-12.f+k*5);
             if(!inView(foot+V(0,3,0),4))continue;
             V half(.7f,0,.7f*side);
             wall(2,foot-half,foot+half,5.8f,0xa69dba);
         }
 }
-#include "veil.h"
+
+#include "visibility.h"
+// A split uses its redundant second count for a move, otherwise the
+// unused second rectangle stores the move. Guard the crossed gap too.
+static int placeWindow(int m,const Window &w,int submitted){
+    const Window &gap=(&w)[MAX_WINDOWS];
+    int first=w.first,n=w.length;
+    int move=gap.length?(gap.n%3==1?gap.n:0):gap.first;
+    if(!move||n>96)return first;
+    int dest=move-1;
+    if(dest<submitted||dest+n>w.n||dest%3||dest==first)return first;
+    int crossed=abs(dest-first),start=dest<first?dest:first+n;
+    if(crossed+n>192||positionKey(m,start,crossed)!=gap.signature)return first;
+    void *tmp[96];
+    void **p=refs[m];
+    memcpy(tmp,p+first,n*sizeof(void*));
+    memmove(p+(dest<first?dest+n:first),p+start,crossed*sizeof(void*));
+    memcpy(p+dest,tmp,n*sizeof(void*));
+    return dest;
+}
+
 static int prepare(const Test *test,float time){
-    blockCount=culled=fastFaces=fallbackFaces=0;emission=1;clockT=time;rich=test->effects;if(city==4)jungleTravel();else if(city==3)diveCamera();else if(city==2)flyCamera();else if(city)cityTravel();else travel();tris=overflow=mirror=0;
-    fanUsed=0;
-    if(pathFlags&CORE)crystalBound();
-    if((pathFlags&POINTERS)&&!(pathFlags&DIRECT_LIST))memset(pairs,0,sizeof(pairs));
-    if(pathFlags&RINGS)for(int l=0;l<3;l++)ringCache[l].segments=0;
+    culled=fastFaces=fallbackFaces=0;
+    emission=1;clockT=time;rich=test->effects;
+    switch(city){
+        case 1:cityTravel();break;
+        case 2:flyCamera();break;
+        case 3:diveCamera();break;
+        case 4:jungleTravel();break;
+        default:travel();break;
+    }
+    tris=overflow=mirror=0;
+    fanUsed=hiddenTriangles=retainedRuns=0;
+    firstParticle=-1;
+    int inspect=recording&&diagnostic==MATERIALS;
+    fixedView=sunVault()&&width==640&&height==480&&frameIndex>=0&&diagnostic!=LIVE&&diagnostic!=NO_Z&&diagnostic!=NO_PVS;
+    early=fixedView&&lateSky()&&choice[REFLECT]==1&&choice[PARTICLES]==4&&rich?
+        route.visibility.early[extended]+frameIndex:NULL;
+    mergeOrdinal=0;
+    mergeTrace=early&&choice[GEOM]==2?route.visibility.merges[extended][frameIndex]:NULL;
+    for(int l=0;l<3;l++)ringCache[l].segments=0;
     haloCount=0;memset(count,0,sizeof(count));
-    if((city<2||city==4)&&choice[REFLECT]){mirror=1;if(city==4)jungle();else if(city)metropolis();else if(choice[REFLECT]==2&&!renderer)world();else{
-        mirrorOrdinal=0;
-        mirrorMask=(pathFlags&MIRROR_MASK)&&frameIndex>=0?route.reflection[extended][frameIndex]:NULL;
-        emptyMask=(pathFlags&EMPTY_MIRROR)&&frameIndex>=0?route.emptyMirror[extended][frameIndex]:NULL;
-        reflectedWorld();
-        mirrorMask=emptyMask=NULL;
-    }mirror=0;}
-    if(city==4)jungle();else if(city==2)skyway();else if(city==3)trench();else if(city)metropolis();else if(advanced()&&frameIndex>=0&&diagnostic!=LIVE)cachedWorld();else world();
+    if(choice[REFLECT]&&(sunVault()||city==1||city==4)){
+        mirror=1;
+        if(city==4)jungle();
+        else if(city==1)metropolis();
+        else{
+            mirrorOrdinal=0;
+            mirrorMask=fixedView?route.reflection[extended][frameIndex]:NULL;
+            emptyMask=fixedView?route.emptyMirror[extended][frameIndex]:NULL;
+            reflectedWorld();
+            mirrorMask=emptyMask=NULL;
+        }
+        mirror=0;
+    }
+    if(inspect)memcpy(reflectedEnd,count,sizeof(count));
+    // Each scene fills the same material lists. The route contains only
+    // known camera positions. Custom views emit their geometry live.
+    switch(city){
+        case 1:metropolis();break;
+        case 2:skyway();break;
+        case 3:trench();break;
+        case 4:jungle();break;
+        default:
+            if(frameIndex>=0&&diagnostic!=LIVE)cachedWorld();
+            else world();
+            break;
+    }
+    particleStart=-1;
     for(int j=0;j<haloCount;j++){
+        if(j==firstParticle)particleStart=count[6];
+#ifdef COMPUTE_VISIBILITY
+        SourceRange halo(2,j,6);
+#endif
+        if(early&&haloCount==early->halos&&omitted(early->sprite,j))continue;
         Halo &b=halos[j];
-        if(fill==F_CROP||fill==F_BLENDFAST)croppedHalo(b);
-        else sprite(b.p,b.w,b.h,b.col);
+        sprite(b.p,b.w,b.h,b.col);
     }
     if(overflow)return error("Solstice batch capacity",0);
-    if(pathFlags&VEIL)return filterVeil();
+    if(particleStart<0)particleStart=count[6];
+#ifndef COMPUTE_VISIBILITY
+    if(early){
+        removeHidden(inspect);
+        hiddenTriangles+=early->removed;
+    }
+#endif
+    if(recording){
+        recording->hidden=hiddenTriangles;
+        recording->uncertain=retainedRuns;
+        if(inspect)measureCoverage();
+    }
+
     return 1;
 }
 // Coalesce adjacent rows sharing the same visible sky spans. Never mask
 // a boundary tile unless the offline coverage test proved all cells opaque.
 static int sky(float offset){
     float t=.31f-F.y*.44f;
-    if(!advanced()||frameIndex<0||!(tune&LATE))
+    if(frameIndex<0||!lateSky())
         return page(0,0,0,640,480,offset,t,.26f,.48f,0xffffff);
     const unsigned *mask=route.sky[extended][frameIndex];
     int used=0;
     for(int top=0;top<15;){
         int end=top+1;
-        // Preserve Swift's exact visible rectangle boundaries and UVs.
+        // Preserve the original visible rectangle boundaries and UVs.
         const unsigned row=mask[top]&0xfffffu;
-        unsigned skip=(pathFlags&SKY_SPANS)?mask[top]>>20:0;
+        unsigned skip=fixedView?mask[top]>>20:0;
+        unsigned halves=early?early->sky[top]:0;
         while(end<15&&(mask[end]&0xfffffu)==row)end++;
         for(int x=0;x<20;){
             if(mask[top]&(1u<<x)){x++;continue;}
             int right=x+1;
             while(right<20&&!(mask[top]&(1u<<right)))right++;
             int hiddenSpan=skip&1;skip>>=1;
-            if(hiddenSpan){x=right;continue;}
+            int hidden=halves&3;halves>>=2;
+            if(hiddenSpan||hidden==3){x=right;continue;}
             quad(vertices+used,x*32.f,top*32.f,right*32.f,end*32.f,64000,0xffffff,255,1,1);
-            for(int j=0;j<6;j++){
+            if(hidden==1)memcpy(vertices+used,vertices+used+3,3*sizeof(C3D_VTCF));
+            for(int j=0;j<(hidden?3:6);j++){
                 C3D_VTCF &p=vertices[used];p.s=offset+.26f*(p.x/640);p.t=t+.48f*(p.y/480);
                 p.x*=width/640.f;p.y*=height/480.f;vertexPointers[used++]=&p;
             }
@@ -1745,11 +1819,39 @@ static int sky(float offset){
     if(!used)return 1;
     trackMaterial(0,0,0);tris+=used/3;
     if(!state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(0)].handle))return 0;
-    for(int first=0;first<used;first+=batchSize)if(!submit(first,min(batchSize,used-first)))return 0;
+    const Window *ws=viewWindows();
+    const Window *w=ws&&ws[SKY_WINDOW].length?ws+SKY_WINDOW:NULL;
+    if(w&&w->n!=used){missedWindows++;w=NULL;}
+    // The sky strips have disjoint interiors and integer boundaries.
+    // Submit the clipped middle once, then pack both outside ranges
+    // together. Only overwrite pointers already consumed by CIF.
+    if(w&&w->first&&w->first+w->length<used&&diagnostic!=TL_MODE){
+        int a=w->first,b=a+w->length;
+        if(!setWindow(w))return 0;
+        for(int at=a;at<b;at+=batchSize)
+            if(!submit(at,min(batchSize,b-at)))return 0;
+        if(!setWindow(NULL))return 0;
+        memmove(vertexPointers+a,vertexPointers+b,(used-b)*sizeof(void*));
+        used-=w->length;w=NULL;
+    }
+    for(int first=0;first<used;){
+        int end=used;
+        if(w){
+            if(first==w->first&&!setWindow(w))return 0;
+            end=first<w->first?w->first:w->first+w->length;
+        }
+        int batch=min(batchSize,end-first);
+        if(!submit(first,batch))return 0;
+        first+=batch;
+        if(w&&first==w->first+w->length){
+            if(!setWindow(NULL))return 0;
+            w=NULL;
+        }
+    }
     return 1;
 }
 static int background(){
-    if(!val(C3D_ERS_Z_MODE,(tune&LATE)?C3D_EZMODE_TESTON:C3D_EZMODE_OFF))return 0;
+    if(!val(C3D_ERS_Z_MODE,lateSky()?C3D_EZMODE_TESTON:C3D_EZMODE_OFF))return 0;
     float offset=2.4f+angle/(2*pi);
     if(!sky(offset))return 0;
     V sun(.39f,.3f,.88f);
@@ -1772,34 +1874,20 @@ static int background(){
     if((!city||city==4)&&sz>.4f){
         float sx=320+382*(R.x*sun.x+R.y*sun.y+R.z*sun.z)/sz;
         float sy=240-382*(U.x*sun.x+U.y*sun.y+U.z*sun.z)/sz;
-        if(sx>-200&&sx<840&&sy>-200&&sy<680){
+        if(sx>-200&&sx<840&&sy>-200&&sy<680&&(!early||early->sun!=3)){
             if(!val(C3D_ERS_ALPHA_DST,1))return 0;
-            if(advanced()){
+            if(sunVault()){
                 if(!page(27,sx-184,sy-184,368,368,0,0,1,1,0xffffff))return 0;
             }else{
             if(!page(6,sx-184,sy-184,368,368,0,0,1,1,0xffb441))return 0;
-            if(tune&SUN){
-                if(!page(27,sx-68,sy-68,136,136,0,0,1,1,0xffffff))return 0;
-            }else for(int b=0;b<5;++b)if(!page(6,sx-68,sy-68,136,136,0,0,1,1,0xffffac))return 0;
+            for(int b=0;b<5;++b)if(!page(6,sx-68,sy-68,136,136,0,0,1,1,0xffffac))return 0;
             }
-            if(!val(C3D_ERS_ALPHA_DST,0))return 0;
+            // The fixed late-sky pass goes straight into detail or water.
+            // Both set their own blend factors before the next draw.
+            if(!early&&!val(C3D_ERS_ALPHA_DST,0))return 0;
         }
     }
     return 1;
-}
-// Stable near-to-far bins preserve batching and leave blended layers alone.
-static int sorted[4096];
-static void frontOrder(int m,int n){
-    int sizes[16]={0},bin[4096],j;
-    for(j=0;j<n;j+=3){
-        C3D_VTCF *p=list[m]+j;
-        int b=(int)((p[0].w+p[1].w+p[2].w)*50);
-        bin[j/3]=b>15?0:15-b;
-        sizes[bin[j/3]]++;
-    }
-    int sum=0;
-    for(j=0;j<16;j++){int v=sizes[j];sizes[j]=sum;sum+=v;}
-    for(j=0;j<n;j+=3)sorted[sizes[bin[j/3]]++]=j;
 }
 // Never lock a surface while a CIF render is active. Close the pass,
 // wait on the backbuffer, then reopen the same context with state intact.
@@ -1819,53 +1907,202 @@ static int finishPass(int index){
     }
     return 1;
 }
-#include "indexed.h"
-#include "fill.h"
+// The orrery plate sits 0.01 above the large gold cap. Drawing the plate
+// early pays off only when its projected area is substantial.
+static int largePlate(){
+    if(!early||!count[27]||count[1]>6144||count[8]>6144||count[24]>6144||
+       diagnostic==TL_MODE||diagnostic==MESH_MODE)return 0;
+    float twiceArea=0;
+    for(int j=0;j<count[27];j+=3){
+        const C3D_VTCF &p=vertex(27,j),&q=vertex(27,j+1),&r=vertex(27,j+2);
+        twiceArea+=float(fabs((q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x)));
+    }
+    return twiceArea>=8000.f;
+}
+// Reverse triangle priority but keep winding and every vertex unchanged.
+// LESS gives equal-depth samples to the original last triangle. The plate
+// retains its own LEQUAL order and wins ties with fabric, ring faces and trim.
+static int reverseOpaque(int m,const Window *ws,int next,const WindowIndex &index,
+                         int clipAvailable,const Window **clips,int *starts){
+    int n=count[m],used=0;
+    if(clipAvailable)while(next<SKY_WINDOW){
+        const Window &w=ws[next];
+        next=index.next[next];
+        if(w.n!=n||w.signature!=positionKey(m,w.first,w.length)){missedWindows++;continue;}
+        clips[used]=&w;
+        starts[used++]=n-placeWindow(m,w,0)-w.length;
+    }
+    void **r=refs[m];
+    for(int j=0;j<n;j+=3){
+        void **dst=vertexPointers+n-3-j;
+        dst[0]=r[j];dst[1]=r[j+1];dst[2]=r[j+2];
+    }
+    return used;
+}
+// Interleave entire clipped runs with the remaining triangles. Only
+// the opaque pass uses this buffer. The detail list stays untouched.
+static int packWalls(const Window *ws,int next,const WindowIndex &index,
+                     const Window **clips,int *starts){
+    const WallOrder &plan=route.visibility.walls[frameIndex];
+    int n=count[9];
+    if(!plan.signature||n>3*WALL_LIMIT||ws[next].n!=n||positionKey(9,0,n)!=plan.signature)return 0;
+    int nr=0;
+    const Window *runs[SKY_WINDOW];
+    while(next<SKY_WINDOW){
+        runs[nr++]=ws+next;
+        next=index.next[next];
+    }
+    int clipped=0;
+    for(int i=0;i<nr;i++){
+        const Window &w=*runs[(plan.order>>(3*i))&7];
+        clips[nr-1-i]=&w;
+        starts[nr-1-i]=3*plan.slot[i]+clipped;
+        clipped+=w.length;
+    }
+    for(int j=0;j<n;j+=3){
+        void **p=refs[9]+3*plan.triangle[j/3];
+        vertexPointers[j]=p[0];vertexPointers[j+1]=p[1];vertexPointers[j+2]=p[2];
+    }
+    return nr;
+}
+// Move one contiguous span forward. Reverse every earlier triangle
+// with LESS so a depth tie keeps the original last submitted surface.
+// The following materials resume their original order and LEQUAL.
+static const int middleMaterials[]={1,24,8,2,3,4,7};
+struct OpaqueSequence {
+    int material[11],begin,end;
+    void init(int plate){
+        int p=plate?3:0,q=p;
+        if(early&&early->reverseCount&&!retainedRuns&&
+           diagnostic!=TL_MODE&&diagnostic!=MESH_MODE&&(!plate||early->reverseCount==3)){
+            int valid=1;
+            for(int k=0;k<early->reverseCount;k++)if(count[middleMaterials[k]]>6144)valid=0;
+            if(valid){p=early->reverseCount;q=early->groupEnd;}
+        }
+        int n=0;
+        material[n++]=10;
+        if(plate)material[n++]=27;
+        for(int i=p;i<q;i++)material[n++]=middleMaterials[i];
+        begin=n;
+        for(i=p-1;i>=0;i--)material[n++]=middleMaterials[i];
+        end=n;
+        for(i=q;i<7;i++)material[n++]=middleMaterials[i];
+        material[n++]=9;material[n++]=11;
+        if(!plate)material[n]=27;
+    }
+};
+// Split only the opaque submission. Keep the original references intact
+// for subsequent passes. Clip intervals are never split across the lists.
+static void *lateOpaque[GROUPS][768];
+static const SplitPlan *splitPlan(){
+    if(!early||retainedRuns||diagnostic==TL_MODE||diagnostic==MESH_MODE)return NULL;
+    const SplitPlan &plan=route.visibility.split[frameIndex];
+    if(!plan.material[GROUPS-1])return NULL;
+    for(int k=0;k<GROUPS;k++)if(plan.material[k]&&count[plan.material[k]]!=3*plan.batch[k].count)return NULL;
+    return &plan;
+}
+static int groupIndex(const SplitPlan *plan,int m){
+    if(plan&&m)for(int k=GROUPS-1;k>=0;k--)if(plan->material[k]==m)return k;
+    return -1;
+}
+static int packGroup(int m,int slot,const TrimGroup &g,int reverse,const Window *ws,int next,
+                    const WindowIndex &index,int clipAvailable,const Window **clips,int *starts){
+    int retained=3*(g.count-g.late),dst=0,late=3*g.late,used=0;
+    for(int j=0;j<count[m];j+=3){
+        if(clipAvailable&&next<SKY_WINDOW&&j==ws[next].first){
+            const Window &w=ws[next];
+            if(w.n==count[m]&&positionKey(m,j,w.length)==w.signature){
+                clips[used]=&w;
+                starts[used++]=reverse?retained-dst-w.length:dst;
+            }else missedWindows++;
+            next=index.next[next];
+        }
+        void **out;
+        if(omitted(g.mask,j/3)){
+            late-=3;out=lateOpaque[slot]+late;
+        }else{
+            out=vertexPointers+(reverse?retained-dst-3:dst);dst+=3;
+        }
+        void **src=refs[m]+j;
+        out[0]=src[0];out[1]=src[1];out[2]=src[2];
+    }
+    // The submission loop pops the clips in reverse array order.
+    if(!reverse)for(int a=0;a<used/2;a++){
+        int b=used-1-a;
+        const Window *tmp=clips[a];clips[a]=clips[b];clips[b]=tmp;
+        int pos=starts[a];starts[a]=starts[b];starts[b]=pos;
+    }
+    return used;
+}
 static int render(const Test *,float time){
     int solid=diagnostic==FLAT_ONLY||diagnostic==OPAQUE_ONLY;
     if(diagnostic==FLAT_ONLY&&!val(C3D_ERS_TMAP_EN,0))return 0;
-    if(!solid&&!(tune&LATE)){
+    if(!solid&&!lateSky()){
         if(!background())return 0;
         if(!finishPass(4))return 0;
     }
-    if(!val(C3D_ERS_LOD_BIAS_LEVEL,choice[BIAS]))return 0;
+    // Keep the crystal first and leave all blended layers in their original order.
+    const int plate=largePlate();
+    const int prioritize=early&&count[10];
+    if(!val(C3D_ERS_LOD_BIAS_LEVEL,prioritize?choice[BIAS]/2:choice[BIAS]))return 0;
 
     if(!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON_WRITEZ))return 0;
     C3D_COLOR haze;if(city==4){SET_CIF_COLOR(haze,135,185,139,0);}else if(city==3){SET_CIF_COLOR(haze,3,60,96,0);}else if(city==2){SET_CIF_COLOR(haze,174,75,127,0);}else if(city){SET_CIF_COLOR(haze,61,48,125,0);}else{SET_CIF_COLOR(haze,199,102,113,0);}
     if(!state(C3D_ERS_FG_CLR,&haze)||!val(C3D_ERS_FOG_EN,choice[FOG]))return 0;
-    static const int order[]={1,2,3,4,7,8,9,10,11,24,27,15,16,17,18,5,13,6,26};
-    if(fill>=F_LOCAL&&fill<=F_PREPASS&&!fillOpaque())return 0;
-    int softBias=0,pointFX=0;
-    for(int i=0;i<19;++i){
-        if(i<11&&fill>=F_LOCAL&&fill<=F_LARGE)continue;
-        if(i>=11&&i<15&&renderer!=4)continue;
-        int m=order[i],n=count[m];
+    static const int order[]={1,2,3,4,7,8,9,10,11,24,27,5,13,6,26};
+    OpaqueSequence solids;
+    solids.init(plate);
+    const SplitPlan *groups=splitPlan();
+    int softBias=prioritize;
+    const Window *ws=early?route.visibility.windows[frameIndex]:NULL;
+    const WindowIndex *schedule=ws?windowIndex+frameIndex:NULL;
+    const int clipAvailable=(dev.info.u32CIFCaps1&C3D_CAPS1_SCISSOR)!=0;
+    for(int i=0;i<15;++i){
+        if(i==11&&groups){
+            // Reverse priority across groups as well as within them.
+            // Reuse the comparison state until all late draws are done.
+            if(!val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_LESS))return 0;
+            for(int g=0;g<GROUPS;g++)if(groups->material[g]){
+                int mat=groups->material[g],left=3*groups->batch[g].late;
+                int tex=mat==27?23:mat;
+                trackMaterial(1,mat,tex);
+                if(!val(C3D_ERS_LOD_BIAS_LEVEL,mat>=7?choice[BIAS]/2:choice[BIAS]))return 0;
+                if(diagnostic!=FLAT_ONLY&&!state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(tex)].handle))return 0;
+                for(int a=0;a<left;a+=batchSize)
+                    if(!submit(0,min(batchSize,left-a),0,lateOpaque[g]+a))return 0;
+                tris+=left/3;
+            }
+            if(!val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_LEQUAL))return 0;
+        }
+        int m=early&&i<11?solids.material[i]:order[i],n=count[m];
+        if(i==solids.begin&&solids.begin!=solids.end&&!val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_LESS))return 0;
+        if(i==solids.end&&solids.begin!=solids.end&&!val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_LEQUAL))return 0;
         if(city==4&&(m==24||m==5)){
             int leaves=m==24;
             if(!val(C3D_ERS_TMAP_TEXOP,leaves?1:0)||!val(C3D_ERS_TMAP_FILTER,leaves?(choice[MIPS]?3:0):(choice[MIPS]?5:2)))return 0;
         }
         if(m==5){
-            if(fill==F_PREPASS&&(!val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_LEQUAL)||
-               !val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON_WRITEZ)))return 0;
             if(!finishPass(5))return 0;
             if(solid)return 1;
             if(!val(C3D_ERS_LOD_BIAS_LEVEL,0))return 0;
-            if(tune&LATE){
+            if(lateSky()){
                 if(!val(C3D_ERS_FOG_EN,0)||!background())return 0;
                 if(!finishPass(4))return 0;
             }
-    if(renderer){
+    if(sunVault()){
         if(!val(C3D_ERS_TMAP_FILTER,4))return 0;
     }
-    if(renderer!=1){
+    {
     // Reuse the clipped vertices so the second pass hits identical depth samples.
     // With both color blend factors, half grey is neutral.
-    int layerReady=0;
+    int layerReady=0,pendingDetail=0;
+    // Adjacent detail materials use the same texture and state. Keep the
+    // tail of the first list until its partner arrives. Diagnostics keep
+    // the original boundaries for per-material attribution.
+    int combine=early&&diagnostic!=MATERIALS&&choice[DETAIL];
     static const int layers[][3]={{3,12,4},{9,12,3},{8,14,5},{2,14,3},{23,13,1},{15,15,1},{16,16,1},{17,17,1},{18,18,1},{19,19,1},{20,20,1},{21,21,1},{22,22,1}};
-    // Reuse the pillar detail pass for the baked subset, too.
-    for(int pass=0;pass<(renderer?(renderer>=2?4:0):13+((tune&BAKE)?1:0));pass++){
-        int k=pass==13?3:pass;
-        int base=pass==13?11:layers[k][0],layer=layers[k][1],scale=layers[k][2];
+    for(int k=0;k<(sunVault()?4:13);k++){
+        int base=layers[k][0],layer=layers[k][1],scale=layers[k][2];
         if(k<4&&(!choice[DETAIL]||(city==4?k==2:city&&k!=1)))continue;
         if(k>=4){if(!lightCount)continue;int which=(k-4)%lightCount;layer=which?14+which:13;}
         trackMaterial(k<4?2:3,base,layer);
@@ -1873,35 +2110,37 @@ static int render(const Test *,float time){
         int bound=0;
         for(int first=0;first<count[base];first+=batchSize){
             int nb=count[base]-first;if(nb>batchSize)nb=batchSize;
-            int used=0;
+            int used=pendingDetail;pendingDetail=0;
             if(k>=4){
-                for(int a=0;a<nb;++a)vertexPointers[a]=list[base]+first+a;
+                for(int a=0;a<nb;++a)vertexPointers[a]=refs[base][first+a];
                 used=nb;
             }else{
-                float cut=renderer?.075f:extended?.018f:.045f;
+                float cut=sunVault()?.075f:extended?.018f:.045f;
+                void **previous=NULL;
                 for(int j=0;j<nb;j+=3){
-                    C3D_VTCF *p=list[base]+first+j;
-                    C3D_VTCF split[3];
-                    if(pathFlags&DIRECT_LIST){
-                        void **r=refs[base]+first+j;
-                        if(((C3D_VTCF*)r[0])->w<cut&&((C3D_VTCF*)r[1])->w<cut&&((C3D_VTCF*)r[2])->w<cut)continue;
-                        for(int d=0;d<3;d++){
-                            C3D_VTCF &v=vertices[used];v=*(C3D_VTCF*)r[d];
-                            v.s*=scale;v.t*=scale;
-                            v.r=v.g=v.b=v.a=255;vertexPointers[used++]=&v;
-                        }
-                        continue;
-                    }else if((pathFlags&POINTERS)&&first+j&&paired(base,(first+j)/3-1)){
-                        split[0]=p[-3];split[1]=p[-1];split[2]=p[0];p=split;
-                    }
+                    int index=first+j;
                     // Keep detail through the transition to its low-frequency mip levels.
-                    if(p[0].w<cut && p[1].w<cut && p[2].w<cut)continue;
-                    for(int h=0;h<3;h++){
-                        C3D_VTCF &v=vertices[used];v=p[h];
+                    if(vertex(base,index).w<cut && vertex(base,index+1).w<cut && vertex(base,index+2).w<cut)continue;
+                    void **points=refs[base]+index;
+                    int h=0;
+                    if(previous&&previous[0]==points[0]&&previous[2]==points[1]){
+                        vertexPointers[used]=vertexPointers[used-3];
+                        vertexPointers[used+1]=vertexPointers[used-1];
+                        used+=2;h=2;
+                    }
+                    previous=points;
+                    for(;h<3;h++){
+                        C3D_VTCF &v=vertices[used];v=*(C3D_VTCF*)points[h];
                         v.s*=scale;v.t*=scale;
                         v.r=v.g=v.b=v.a=255;
                         vertexPointers[used++]=&v;
                     }
+                }
+            }
+            if(used&&combine&&!(k&1)&&first+nb==count[base]){
+                int partner=layers[k+1][0];
+                if(count[partner]&&used+min(count[partner],batchSize)<=batchSize){
+                    pendingDetail=used;continue;
                 }
             }
             if(used){
@@ -1919,66 +2158,159 @@ static int render(const Test *,float time){
             }
         }
     }
+    if(pendingDetail)return error("detail batch not flushed",pendingDetail);
+    // Only the fixed single-sheet water pass can reuse read-only depth.
     if(layerReady){
-        if(!val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_LEQUAL)||!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON_WRITEZ))return 0;
-    }else if(tune&LATE){
+        if(!val(C3D_ERS_Z_CMP_FNC,C3D_EZCMP_LEQUAL))return 0;
+        if((!early||early->waterWrites)&&!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON_WRITEZ))return 0;
+    }else if(lateSky()&&(!early||early->waterWrites)){
         if(!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON_WRITEZ))return 0;
     }
     }
         }
+        if(m==5&&early&&!early->waterWrites&&n)readOnlyWater++;
         if(m==5&&!finishPass(6))return 0;
-        if(m==5&&(!val(C3D_ERS_FOG_EN,0)||!val(C3D_ERS_ALPHA_SRC,4)||!val(C3D_ERS_ALPHA_DST,5)))return 0;
-        if(m==5&&fill==F_WATERZ&&!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON))return 0;
+        if(m==5&&(!early||n||count[13])&&(!val(C3D_ERS_FOG_EN,0)||!val(C3D_ERS_ALPHA_SRC,4)||!val(C3D_ERS_ALPHA_DST,5)))return 0;
         if(m==13&&(!val(C3D_ERS_ALPHA_DST,1)||!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON)))return 0;
         if(m==6&&!val(C3D_ERS_ALPHA_SRC,1))return 0;
-        if(m==6&&fill==F_ADDFX&&!val(C3D_ERS_ALPHA_DST,3))return 0;
         if(!n)continue;
-        if(renderer){
-            if(i<11&&m>=7&&!softBias){
-                if(!val(C3D_ERS_LOD_BIAS_LEVEL,choice[BIAS]/2))return 0;
-                softBias=1;
-            }
-            if(renderer==1&&(m==6||m==26)&&!pointFX){
-                if(!val(C3D_ERS_TMAP_FILTER,3))return 0;
-                pointFX=1;
+        if(sunVault()){
+            if(i<11&&softBias!=(m>=7)){
+                softBias=m>=7;
+                if(!val(C3D_ERS_LOD_BIAS_LEVEL,softBias?choice[BIAS]/2:choice[BIAS]))return 0;
             }
         }
-        int texture=m==11?28:m==13?25:m==27?23:m;
+        int texture=m==13?25:m==27?23:m;
         trackMaterial(m==5?4:(m==13||m==6||m==26)?5:1,m,texture);
         if(diagnostic!=FLAT_ONLY&&!state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(texture)].handle))return 0;
-        if(pathFlags&DIRECT_LIST){
-            int filter=(m==6&&fill==F_FXFILTER)||(m==5&&fill==F_WATERFILTER)||(m==9&&fill==F_WALLFILTER);
-            int affine=m==6&&fill==F_AFFINEFX;
-            if(filter&&!val(C3D_ERS_TMAP_FILTER,m==9?4:2))return 0;
-            if(affine&&!val(C3D_ERS_TMAP_PERSP_COR,0))return 0;
-            if((m==9&&fill==F_WALLS)||(m==6&&fill==F_HIDDEN)){
-                if(!drawCovered(m,n))return 0;
-            }else if(!drawList(refs[m],n))return 0;
-            if(filter&&!val(C3D_ERS_TMAP_FILTER,m==9?5:4))return 0;
-            if(affine&&!val(C3D_ERS_TMAP_PERSP_COR,3))return 0;
-            continue;
+        const Window *w=NULL;
+        int first=0,end=0;
+        int next=schedule?schedule->first[m]:SKY_WINDOW,restore=0;
+        const Window *back[MAX_SPANS];
+        int startAt[MAX_SPANS],pending=0;
+        void **points=refs[m];
+        int deferredGroup=i<11?groupIndex(groups,m):-1;
+        const Gather *pack=early&&clipAvailable&&!retainedRuns&&
+            diagnostic!=TL_MODE&&diagnostic!=MESH_MODE?route.visibility.gather+frameIndex:NULL;
+        if(pack&&(3*(pack->offset[m+1]-pack->offset[m])!=n||
+            groupIndex(route.visibility.split+frameIndex,m)!=deferredGroup))pack=NULL;
+        if(pack)for(int guard=next;guard<SKY_WINDOW;guard=schedule->next[guard]){
+            const Window &c=ws[guard];
+            if(c.n!=n||positionKey(m,c.first,c.length)!=c.signature){pack=NULL;break;}
         }
-        if(pathFlags&POINTERS){
-            if(!indexedDraw(m,n))return 0;
-            tris+=n/3;continue;
-        }
-        int sort=(tune&FRONT)&&i<11;
-        if(sort)frontOrder(m,n);
-        for(int j=0;j<n;j+=batchSize){
-            int batch=n-j>batchSize?batchSize:n-j;
-            if(sort){
-                for(int t=0;t<batch;t+=3){
-                    C3D_VTCF *src=list[m]+sorted[(j+t)/3];
-                    vertexPointers[t]=src;vertexPointers[t+1]=src+1;vertexPointers[t+2]=src+2;
+        if(pack){
+            static Window independent[MAX_SPANS];
+            const WORD *ordinal=pack->order+pack->offset[m];
+            int late=deferredGroup<0?0:3*groups->batch[deferredGroup].late;
+            n-=late;
+            // Keep a direct list when only the clip or depth mode changes.
+            int direct=!late&&(schedule->direct&(1u<<m));
+            for(int part=0;!direct&&part<(late?2:1);part++){
+                void **dest=part?lateOpaque[deferredGroup]:vertexPointers;
+                int size=part?late:n;
+                for(int t=0;t<size;t+=3){
+                    void **p=refs[m]+3*(*ordinal++);
+                    dest[t]=p[0];dest[t+1]=p[1];dest[t+2]=p[2];
                 }
-            }else for(int a=0;a<batch;++a)vertexPointers[a]=list[m]+j+a;
-            if(!submit(0,batch))return 0;
+            }
+            for(int h=pack->spans[m+1]-1;h>=pack->spans[m];h--){
+                const SpanClip &span=pack->clip[h];
+                if(span.slot==SKY_WINDOW){
+                    Window &z=independent[h];
+                    z.material=WORD(m==5?31:30);z.length=WORD(3*span.length);
+                    back[pending]=&z;
+                }else back[pending]=ws+span.slot;
+                startAt[pending++]=3*span.first;
+            }
+            if(!direct)points=vertexPointers;
+            next=SKY_WINDOW;
+        }else{
+            if(deferredGroup<0&&m==9&&next<SKY_WINDOW&&clipAvailable&&diagnostic!=TL_MODE&&diagnostic!=MESH_MODE){
+                pending=packWalls(ws,next,*schedule,back,startAt);
+                if(pending){points=vertexPointers;next=SKY_WINDOW;}
+            }
+            if(deferredGroup>=0){
+                const TrimGroup *trim=groups->batch+deferredGroup;
+                pending=packGroup(m,deferredGroup,*trim,i>=solids.begin&&i<solids.end,ws,next,*schedule,clipAvailable,back,startAt);
+                points=vertexPointers;next=SKY_WINDOW;n-=3*trim->late;
+            }else if(i>=solids.begin&&i<solids.end){
+                pending=reverseOpaque(m,ws,next,*schedule,clipAvailable,back,startAt);
+                points=vertexPointers;next=SKY_WINDOW;
+            }
         }
+        for(int j=0;j<n;){
+            if(!w&&pending){
+                w=back[--pending];first=startAt[pending];end=first+w->length;
+            }
+            while(!w&&next<SKY_WINDOW){
+                const Window &candidate=ws[next];
+                next=schedule->next[next];
+                if(!clipAvailable&&candidate.material<30)continue;
+                if(candidate.first>=j&&candidate.n==n&&candidate.signature==positionKey(m,candidate.first,candidate.length))
+                {
+                    w=&candidate;
+                    first=placeWindow(m,candidate,j);
+                    end=first+w->length;
+                    // Consecutive depth-independent groups share one call
+                    // and one mode change. Never bridge a failed guard.
+                    while(w->material>=30&&next<SKY_WINDOW){
+                        const Window &adj=ws[next],&gap=ws[next+MAX_WINDOWS];
+                        if(adj.material!=w->material||adj.n!=n)break;
+                        int dest=gap.first?gap.first-1:adj.first;
+                        if(dest!=end||adj.first<end||positionKey(m,adj.first,adj.length)!=adj.signature)break;
+                        if(placeWindow(m,adj,end)!=end)break;
+                        end+=adj.length;next=schedule->next[next];
+                    }
+                }else missedWindows++;
+            }
+            // Adjacent clipped runs within a material can transition directly.
+            if(restore&&(!w||j!=first||w->material>=30)&&!setWindow(NULL))return 0;
+            restore=0;
+            int batch=n-j>batchSize?batchSize:n-j;
+            if(w){
+                if(j==first){
+                    if(w->material>=30){
+                        if(!val(C3D_ERS_Z_MODE,C3D_EZMODE_OFF))return 0;
+                        if(m==5)waterBypass+=(end-first)/3;else depthBypass+=(end-first)/3;
+                    }else if(!setWindow(w))return 0;
+                }
+                batch=min(batch,(j<first?first:end)-j);
+            }
+            if(diagnostic==TL_MODE||diagnostic==MESH_MODE){
+                if(!submit(0,batch,0,points+j))return 0;
+            }else{
+                if(recording)recording->calls++;
+                double start=currentMaterial?nowMS():0.;
+                C3D_EC ec=api.RenderPrimList(points+j,batch);
+                if(currentMaterial)measureDraw(points+j,batch,nowMS()-start);
+                if(ec)return error("RenderPrimList",ec);
+            }
+            j+=batch;
+            if(w&&j==end){
+                if(w->material>=30){
+                    // A final additive span has no later depth-tested draw.
+                    // Titles disable Z, and baseState resets it next frame.
+                    if((m!=6||j!=n||count[26])&&!val(C3D_ERS_Z_MODE,C3D_EZMODE_TESTON))return 0;
+                }else{
+                    const Window &other=w[MAX_WINDOWS];
+                    if(other.length){
+                        if(!setWindow(&other)||!submit(0,other.length,0,points+first))return 0;
+                        tris+=other.length/3;repeated+=other.length/3;
+                    }
+                    restore=1;
+                }
+                w=NULL;
+            }
+        }
+        // Restore before binding another texture. Deferring this across
+        // CIF material changes corrupts the following draw on Win98.
+        if(restore&&!setWindow(NULL))return 0;
         tris+=n/3;
     }
-    if(fill==F_ADDFX&&!val(C3D_ERS_ALPHA_DST,1))return 0;
     if(!finishPass(7))return 0;
-    if(renderer&&!val(C3D_ERS_TMAP_FILTER,5))return 0;
+    // Only the title samples another texture this frame. baseState
+    // establishes the requested filter before the next scene begins.
+    if(sunVault()&&(!early||time<.145f||time>.93f)&&!val(C3D_ERS_TMAP_FILTER,5))return 0;
     float title=clamp((.145f-time)*21)+clamp((time-.93f)*22);
     if(title>0){
         unsigned l=(unsigned)(title*255);
@@ -2056,24 +2388,14 @@ static int diagnosticVertices(const Test *c,int capture)
 }
 
 #include "stats.h"
-static int writeBind(int trial,int framesDone){
-    char path[MAX_PATH];sprintf(path,"%s\\BIND.CSV",runDir);
-    FILE *f=fopen(path,trial==1?"w":"a");if(!f)return error("bind log open",errno);
-    if(trial==1)fprintf(f,"trial,frame,flip_status,query_ms,lock_ms,unlock_ms,state_ms\n");
-    for(int i=0;i<framesDone;i++){
-        BindSample &s=bindSamples[i];
-        fprintf(f,"%d,%d,%08lX,%.6f,%.6f,%.6f,%.6f\n",trial,i,(unsigned long)s.status,s.query,s.lock,s.unlock,s.state);
-    }
-    durable(f);int ok=!ferror(f);return fclose(f)==0&&ok;
-}
 static int writeStages(int trial,int framesDone){
     char path[MAX_PATH];sprintf(path,"%s\\PROFILE.CSV",runDir);
     FILE *f=fopen(path,trial==1?"w":"a");if(!f)return error("profile open",errno);
-    if(trial==1)fprintf(f,"trial,frame,prepare_ms,bind_ms,zclear_ms,state_begin_ms,sky_ms,opaque_ms,layers_ms,water_fx_ms,title_ms,end_ms,sync_ms,present_ms,draw_calls,state_calls,culled_faces\n");
+    if(trial==1)fprintf(f,"trial,frame,prepare_ms,bind_ms,zclear_ms,state_begin_ms,sky_ms,opaque_ms,layers_ms,water_fx_ms,title_ms,end_ms,sync_ms,present_ms,draw_calls,state_calls,culled_faces,hidden_triangles,retained_runs\n");
     for(int i=0;i<framesDone;i++){
         StageRow &v=stageRows[i];fprintf(f,"%d,%d",trial,i);
         for(int j=0;j<12;j++)fprintf(f,",%.6f",v.ms[j]);
-        fprintf(f,",%d,%d,%d\n",v.calls,v.states,v.culled);
+        fprintf(f,",%d,%d,%d,%d,%d\n",v.calls,v.states,v.culled,v.hidden,v.uncertain);
     }
     durable(f);int ok=!ferror(f);return fclose(f)==0&&ok;
 }
@@ -2094,32 +2416,30 @@ static int buildReplay(const Test *c){
         r.v=(C3D_VTCF*)malloc(total*sizeof(C3D_VTCF));
         if(!r.v)return error("replay allocation",bytes);
         C3D_VTCF *p=r.v;
-        for(j=0;j<28;j++){memcpy(p,Vault::list[j],r.n[j]*sizeof(*p));p+=r.n[j];}
+        for(j=0;j<28;j++){for(int k=0;k<r.n[j];k++)*p++=Vault::vertex(j,k);}
     }
     note("REPLAY frames=72 system_bytes=%u",bytes);return 1;
 }
 static void restoreProjection(int i){
     ReplayFrame &r=replay[i];C3D_VTCF *p=r.v;
+    if(Vault::early)Vault::early=Vault::route.visibility.early[extended]+630+i;
     Vault::clockT=i/71.f;Vault::travel();Vault::tris=0;Vault::culled=r.culled;
     for(int j=0;j<28;j++){
-        Vault::count[j]=r.n[j];memcpy(Vault::list[j],p,r.n[j]*sizeof(*p));p+=r.n[j];
+        Vault::count[j]=r.n[j];Vault::contiguous(j,0,r.n[j]);memcpy(Vault::list[j],p,r.n[j]*sizeof(*p));p+=r.n[j];
     }
 }
-// Late-sky paths bind their first texture, fog colour and enable before
-// the first primitive. Avoid temporary bindings that have no consumers.
-static int trimSetup(){return Vault::pathFlags&Vault::TRIM;}
-#include "packed.h"
-#include "compare.h"
 static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *status)
 {
     Timing t;int frame,i;double before,start;memset(&t,0,sizeof(t));geometry(c,0);
     BYTE *upload=NULL;if(c->kind==UPLOAD){DDSURFACEDESC d;if(!lockSurface(a->surface[0],&d))return 0;upload=(BYTE*)malloc(a->bytes);
         if(!upload){unlockSurface(a->surface[0]);return error("upload CPU copy",0);}memcpy(upload,d.lpSurface,a->bytes);if(!unlockSurface(a->surface[0])){free(upload);return 0;}}
     if(trial>0&&diagnostic==MATERIALS){
+        bindingCount=0;binding=NULL;
         memset(materialRows,0,sizeof(materialRows));memset(stateRows,0,sizeof(stateRows));
     }
     cacheStates=c->scene==2;
     cpuClears=lockedClears=asyncClears=0;
+    memset(Vault::scissored,0,sizeof(Vault::scissored));Vault::missedWindows=Vault::depthBypass=Vault::waterBypass=Vault::repeated=Vault::readOnlyWater=0;
     start=nowMS();
     for(frame=0;frame<frames && pump();++frame){
         double frameStart=nowMS();slot=27*(frame%(1+choice[COPIES]));
@@ -2142,9 +2462,7 @@ static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *statu
             Vault::frameIndex=choice[GEOM]!=2?-1:trial==-2?702+frame:trial<0?0:
                 frames==630?frame:frames==72?630+frame:-1;
             if(diagnostic==REPLAY&&trial>0)restoreProjection(frame);
-            else if((Vault::pathFlags&Vault::PACKED)&&trial!=-1){
-                if(!restorePacked(Vault::frameIndex,phase))goto fail;
-            }else if(!Vault::prepare(c,phase))goto fail;
+            else if(!Vault::prepare(c,phase))goto fail;
             if(cpu)finishCPU(before);
             markStage(0);if(recording)recording->culled=Vault::culled;t.submit+=nowMS()-before;
         }else{
@@ -2166,7 +2484,7 @@ static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *statu
         if(!baseState(c,pool+slot))goto fail;t.setup+=nowMS()-before;
         before=nowMS();if(!beginRender())goto fail;t.begin+=nowMS()-before;
         before=nowMS();
-        if(!trimSetup()&&c->fog&&c->id!=616&&c->id!=617&&!val(C3D_ERS_FOG_EN,1))goto fail;
+        if(c->fog&&c->id!=616&&c->id!=617&&!val(C3D_ERS_FOG_EN,1))goto fail;
         if(c->scene==2){
             float time=trial==-2?(frame+.4f)/8.0f:trial<0?0.0f:(float)frame/(frames>1?frames-1:1);
             markStage(3);if(!Vault::render(c,time))goto fail;markStage(8);
@@ -2200,10 +2518,17 @@ static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *statu
         if(GetTickCount()-lastTick>1000){note("HEARTBEAT id=%d trial=%d frame=%d",c->id,trial,frame);durable(logFile);lastTick=GetTickCount();}
     }
     t.wall=nowMS()-start;free(upload);
+    note("PRESENT cumulative blits=%u flips=%u",blitCount,flipCount);
+    if(trial>0&&c->scene==2){
+        for(int mat=0;mat<30;mat++)if(Vault::scissored[mat])
+            note("SCISSOR material=%d applied=%d",mat,Vault::scissored[mat]);
+        note("WATER bypass_triangles=%d read_only_views=%d",Vault::waterBypass,Vault::readOnlyWater);
+        note("DEPTH additive_bypass_triangles=%d split_triangles=%d",Vault::depthBypass,Vault::repeated);
+        note("SCISSOR guard_fallback=%d",Vault::missedWindows);
+    }
     if(trial>0&&c->scene==2)note("ZCLEAR trial=%d cpu=%d lock=%d async=%d",trial,cpuClears,lockedClears,asyncClears);
     if(profiling&&trial>0){
         if(!writeDiag(trial,t.frames))return error("diagnostic write",errno);
-        if(traceBind&&!writeBind(trial,t.frames))return error("bind log write",errno);
         if(!writeStages(trial,t.frames))return error("profile write",errno);
         double inside=0;
         for(int j=0;j<t.frames;j++)inside+=Vault::spans[j];
@@ -2335,16 +2660,15 @@ static int runCase(const Test *c)
             r=error("memory budget exceeded",required());goto done;
         }
         if(!bindTarget()||!depthClear(1)){r=0;goto done;}
-        if(tune&CLEARZ){
+        if(sunVault()){
             DDBLTFX fx;memset(&fx,0,sizeof(fx));fx.dwSize=sizeof(fx);fx.dwFillDepth=65535;
             HRESULT hr=dev.z->lpVtbl->Blt(dev.z,NULL,NULL,NULL,DDBLT_DEPTHFILL|DDBLT_WAIT,&fx);
             useFill=hr==DD_OK;
             note("DEPTH_FILL probe=0x%08lX method=%s",hr,useFill?"DirectDraw":"CPU_fallback");
         }
         for(i=0;i<c->residents;++i){
-            if(i>=27&&(tune&(BAKE|SUN))){
-                if(i==27&&!(tune&SUN))continue;
-                plain.pattern=i;plain.format=4;plain.size=i==27?sunSize():bakedSize();
+            if(sunVault()&&i==c->residents-1){
+                plain.pattern=27;plain.format=4;plain.size=sunSize();
             }else{
                 plain.pattern=i%27;if(!active[plain.pattern])continue;
                 plain.size=dims[plain.pattern];
@@ -2367,10 +2691,6 @@ static int runCase(const Test *c)
     }else if(c->kind==TEXTURE||c->kind==UPLOAD){if(!makeTexture(&a,c)){r=0;goto done;}texture=&a;
         if((c->switches==1 || c->id==224) && !makeTexture(&b,c)){r=0;goto done;}}
     if(!c->residents)note("WORKSET count=%d bytes=%u",(texture?1:0)+(b.handle?1:0),a.allocated+b.allocated);
-    if(Vault::pathFlags&Vault::PACKED){
-        checkpoint("build_packed");
-        if(!buildPacked(c)){r=0;goto done;}
-    }
     if(c->pattern>=0||c->gradient||c->residents||(captureAll&&c->id>=300)){
         checkpoint("workload_capture");
         if(captureAll&&!profiling){
@@ -2378,11 +2698,6 @@ static int runCase(const Test *c)
             ok=bench(c,texture,b.handle?&b:NULL,-2,"CAPTURE");frames=saved;if(!ok){r=0;goto done;}
         }
     }else {checkpoint("pixel_validation");r=validate(c,texture);if(!r)goto done;if(c->id>=220||c->id==14||c->id==15)r=2;}
-    if(checkPixels){
-        checkpoint("pixel_comparison");
-        if(!compareViews(c)){r=0;goto done;}
-        if(fillCase)note("FILL_TIMING comparison separate from speed");
-    }
     if(diagnostic==REPLAY){checkpoint("cache_projection");if(!buildReplay(c)){r=0;goto done;}}
     checkpoint("benchmark");
     /* Warmup has identical work and is explicitly excluded from results. */
@@ -2447,19 +2762,8 @@ static void usage(void){
         for(int j=0;menu[i].items[j]&&(i||j<3);j++)printf(" %s",menu[i].items[j]);
         puts("");
     }
-    puts("--opt base sky sun front glow textures clear bake lod cull blit all");
-    puts("--renderer original single hybrid accelerated showcase");
     puts("--batch 48 192 768 1536");
     puts("--profile");
-    puts("--tracebind");
-    puts("--checkpixels");
-    puts("--selfcheck");
-    printf("--fill");
-    for(int f=1;fillNames[f];f++)printf(" %s",fillNames[f]);
-    puts("");
-    puts("--pvs base geometry particles both");
-    puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo indexed batch light topology materials x87 quads six seven sprint core thin rim fan dense lean rush trim weld swift dawn stone tide veil pulse");
-    puts("--present flip blit");
     puts("--diag off sync material cpu prepare flat opaque noz nopvs live tl mesh earlysky");
     puts("--target 20 30");
     puts("--zclear async lock");
@@ -2473,12 +2777,6 @@ int main(int argc,char **argv)
     int i,dry=0;unsigned oldControl=_controlfp(0,0);WNDCLASSA wc;DWORD style;
     extended=1;makeCases();preset(0);interactive=argc==1;
     for(i=1;i<argc;++i){int *out=NULL,lo=0,hi=100000;
-        if(!strcmp(argv[i],"--fill")){
-            if(++i==argc||fillCase)return 2;
-            for(fillCase=1;fillNames[fillCase]&&stricmp(fillNames[fillCase],argv[i]);fillCase++);
-            if(!fillNames[fillCase])return 2;
-            continue;
-        }
         if(!strcmp(argv[i],"--target")){
             if(++i>=argc||!parseNumber(argv[i],20,30,&adaptive)||(adaptive!=20&&adaptive!=30))return 2;
             continue;
@@ -2495,43 +2793,13 @@ int main(int argc,char **argv)
                (batchSize!=48&&batchSize!=192&&batchSize!=768&&batchSize!=1536))return 2;
             continue;
         }
-        if(!strcmp(argv[i],"--renderer")){
-            if(++i>=argc)return 2;
-            for(renderer=0;renderer<5&&stricmp(argv[i],renderNames[renderer]);renderer++);
-            if(renderer==5)return 2;
-            continue;
-        }
         if(!strcmp(argv[i],"--diag")){
             if(++i==argc)return 2;
             for(diagnostic=0;diagNames[diagnostic]&&stricmp(argv[i],diagNames[diagnostic]);diagnostic++);
             if(!diagNames[diagnostic])return 2;
             continue;
         }
-        if(!strcmp(argv[i],"--present")){
-            if(++i==argc)return 2;
-            if(!stricmp(argv[i],"flip"))presentation=0;
-            else if(!stricmp(argv[i],"blit"))presentation=1;
-            else return 2;
-            continue;
-        }
-        if(!strcmp(argv[i],"--checkpixels")){if(selfCheck)return 2;checkPixels=1;continue;}
-        if(!strcmp(argv[i],"--selfcheck")){if(checkPixels)return 2;selfCheck=checkPixels=1;continue;}
-        if(!strcmp(argv[i],"--path")){
-            if(++i==argc)return 2;
-            for(pathIndex=0;pathNames[pathIndex]&&stricmp(argv[i],pathNames[pathIndex]);pathIndex++);
-            if(!pathNames[pathIndex])return 2;
-            Vault::pathFlags=pathModes[pathIndex];continue;
-        }
-        if(!strcmp(argv[i],"--pvs")){
-            if(++i==argc)return 2;
-            int k=0;
-            while(visibilityNames[k]&&stricmp(argv[i],visibilityNames[k]))k++;
-            if(!visibilityNames[k])return 2;
-            Vault::visibility=k;continue;
-        }
-        if(!strcmp(argv[i],"--tracebind")){traceBind=profiling=1;continue;}
         if(!strcmp(argv[i],"--profile")){profiling=1;continue;}
-        if(!strcmp(argv[i],"--opt")){if(++i==argc||!setTune(argv[i]))return 2;continue;}
         if(!strcmp(argv[i],"--range")){
             if(++i>=argc)return 2;
             if(!stricmp(argv[i],"extended"))extended=1;
@@ -2562,69 +2830,33 @@ int main(int argc,char **argv)
         if(!strcmp(argv[i],"--repeats")){out=&repeats;lo=1;hi=20;}
         if(!out || i+1==argc || !parseNumber(argv[++i],lo,hi,out)){fputs("Invalid option/value. Use --help.\n",stderr);return 2;}
     }
-    if(fillCase){
-        if(argc!=3+dry)return 2;
-        fill=fillCase;frames=72;profiling=1;repeats=3;presentation=fill==F_FLIP?0:1;
-        if(fill>=F_VQ128){
-            choice[TEXCAP]=1;choice[FORMAT]=fill==F_VQ128;captureAll=1;
-        }else{
-            renderer=3;
-            for(pathIndex=0;pathNames[pathIndex]&&strcmp(pathNames[pathIndex],"swift");pathIndex++);
-            if(!pathNames[pathIndex])return 2;
-            Vault::pathFlags=pathModes[pathIndex];
-            if(fill==F_MATERIAL||fill==F_FENCES){
-                diagnostic=fill==F_MATERIAL?MATERIALS:SYNC_PASS;repeats=1;
-            }else{
-                checkPixels=1;selfCheck=fillControl();
-                captureAll=fill==F_CONTROL||fill==F_BLENDFAST;
-            }
-        }
-    }
-    if(presentation>=0&&(tune&BLIT))return 2;
-    if(frames<30||(traceBind&&diagnostic==PREP_ONLY))return 2;
-    if(!batchSize)batchSize=advanced()?768:192;
+    if(frames<30)return 2;
+    if(sunVault()&&choice[LIGHTS]!=3){fputs("Sun Vault uses nine baked lights.\n",stderr);return 2;}
+    normalizeScene();
+    if(!batchSize)batchSize=768;
+    if(interactive)profiling=1;
     if((diagnostic==REPLAY&&frames!=72)||(diagnostic==PREP_ONLY&&captureAll)||(diagnostic&&adaptive))return 2;
-    if((diagnostic==NO_PVS||diagnostic==LIVE||diagnostic==EARLY_SKY||diagnostic==REPLAY)&&!advanced())return 2;
+    if((diagnostic==NO_PVS||diagnostic==LIVE||diagnostic==EARLY_SKY||diagnostic==REPLAY)&&!sunVault())return 2;
     if((diagnostic==NO_PVS||diagnostic==REPLAY)&&(choice[GEOM]!=2||(frames!=630&&frames!=72)))return 2;
-    if(renderer){
-        if(city||tune||choice[COPIES]||!choice[FORMAT]||!choice[MIPS]||choice[TEXCAP]!=3||choice[LIGHTS]!=3){
-            fputs("Prelit requires Sun Vault, VQ, mipmaps, 512 cap, nine source lights, one set and no --opt.\n",stderr);return 2;
-        }
-        tune=SUN|TEX|CLEARZ|LOD;
-        if(advanced()&&diagnostic!=EARLY_SKY&&diagnostic!=NO_Z)tune|=LATE;
-        choice[REFLECT]=choice[REFLECT]?1:0;
-        if(renderer==1)choice[DETAIL]=0;
-    }
     if((interactive||autoShow)&&!panel(0))return 0;
-    if((city&&tune)||(choice[COPIES]&&(tune&(BAKE|SUN)))||((tune&BAKE)&&!choice[LIGHTS])){
-        fputs("Optimizations require Sun Vault. Baking needs lightmaps. Sun and bake need one resident set.\n",stderr);return 2;
-    }
     if(diagnostic)profiling=1;
     plan();presentAll=1;
-    if(Vault::pathFlags&Vault::QUADS)checkPixels=1;
-    int measureLean=(fillCase||!strcmp(pathNames[pathIndex],"lean"))&&(diagnostic==SYNC_PASS||diagnostic==MATERIALS);
-    if((Vault::pathFlags&Vault::VEIL)&&(renderer!=3||choice[PARTICLES]!=4||!choice[REFLECT]))return 2;
-    if(pathIndex&&(!advanced()||(diagnostic&&!measureLean)||adaptive||Vault::visibility!=3||
-       width!=640||height!=480||choice[GEOM]!=2||(frames!=72&&frames!=630)))return 2;
-    if(checkPixels&&(!advanced()||diagnostic||!Vault::visibility||width!=640||height!=480||
-                     choice[GEOM]!=2||(frames!=72&&frames!=630)))return 2;
     if(dry){
         printf("%dx%d maps=%d local=%u total=%u passes=%d\n",width,height,mapCount,estimate,required(),choice[LOOP]?choice[LOOP]==1?3:10:repeats);
         return limit&&estimate>limit?1:0;
     }
     if(!QueryPerformanceFrequency(&frequency))frequency.QuadPart=0;
     if(!startLogs()){fputs("Cannot create committed logs in current directory.\n",stderr);return 1;}configure(cases);machineInfo(argc,argv);checkpoint("startup");
-    if(fillCase)note("FILL case=%s filter=%d perspective=%d",fillNames[fillCase],fillFilter(),fillPerspective());
-    note("OPTION --path %s",pathNames[pathIndex]);
-    note("OPTION --pvs %s",visibilityNames[Vault::visibility]);
-    note("OPTION --present %s",cases->blit?"blit":"flip");
-    fprintf(summaryFile,"Presentation: %s%s\n",cases->blit?"blit":"flip",traceBind?" (binding diagnostic)":"");
-    if(traceBind)note("TRACEBIND enabled, flip status query before each timed lock");
     note("OPTION --diag %s",diagNames[diagnostic]);
-    note("ROUTE_MODE %s",advanced()&&choice[GEOM]==2&&(frames==72||frames==630)&&diagnostic!=LIVE?"indexed":"live");
+    note("ROUTE_MODE %s",sunVault()&&choice[GEOM]==2&&(frames==72||frames==630)&&diagnostic!=LIVE?"indexed":"live");
 
     if(diagnostic){
         fprintf(summaryFile,"DIAGNOSTIC %s - instrumented timings only. Exclude from benchmark ranking.\n",diagNames[diagnostic]);
+        if(diagnostic==MATERIALS){
+            bindingLimit=frames*48;
+            bindings=(Binding*)calloc(bindingLimit,sizeof(Binding));
+            if(!bindings){error("draw records",errno);fatal=1;goto cleanup;}
+        }
         if(diagnostic==SYNC_PASS)waitRows=(WaitRow*)calloc(4*frames,sizeof(WaitRow));
         if(diagnostic==CPU_PARTS)cpuRows=(CpuRow*)calloc(frames,sizeof(CpuRow));
         if((diagnostic==SYNC_PASS&&!waitRows)||(diagnostic==CPU_PARTS&&!cpuRows)){
@@ -2640,8 +2872,7 @@ int main(int argc,char **argv)
     }
     _controlfp(_PC_53|_RC_NEAR,_MCW_PC|_MCW_RC);
 #ifndef ROUTE_COMPILER
-    if(advanced()&&!Vault::loadRoute()){fatal=1;goto cleanup;}
-    if((Vault::pathFlags&Vault::VEIL)&&!Vault::loadVeil()){fatal=1;goto cleanup;}
+    if(sunVault()&&!Vault::loadRoute()){fatal=1;goto cleanup;}
 #endif
     memset(&wc,0,sizeof(wc));wc.lpfnWndProc=events;wc.hInstance=GetModuleHandleA(NULL);wc.lpszClassName="CIFHardwareProbe";
     if(!RegisterClassA(&wc)){error("RegisterClass",GetLastError());fatal=1;goto cleanup;}
@@ -2657,10 +2888,7 @@ int main(int argc,char **argv)
     if(pump())runCase(cases);
 cleanup:
     checkpoint("device_close");closeDevice();if(window){if(IsWindowVisible(window))ShowCursor(TRUE);DestroyWindow(window);window=NULL;}
-    if(Vault::pathFlags&Vault::VEIL)for(i=0;i<710;i++)if(Vault::veilFallback[i])
-        note("VEIL_FALLBACK view=%d renders=%u",i,Vault::veilFallback[i]);
-    free(waitRows);free(cpuRows);
-    for(i=0;i<710;i++)free(packedFrames[i].stream);
+    free(bindings);free(waitRows);free(cpuRows);
     for(i=0;i<72;i++)free(replay[i].v);
     _controlfp(oldControl,_MCW_PC|_MCW_RC);
     note("SUMMARY verified_samples=%d api_ok_unverified=%d failed=%d skipped=%d aborted=%d fatal=%d",verified,unverified,failures,skipped,aborted,fatal);
@@ -2672,4 +2900,3 @@ cleanup:
     if(aborted)return 3;
     return adaptive&&elapsedTotal>0&&1000.*measured/elapsedTotal<adaptive?4:0;
 }
-

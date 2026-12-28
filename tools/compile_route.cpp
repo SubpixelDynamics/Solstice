@@ -63,18 +63,26 @@ static void recordFace(int m,V a,V b,V c,V d,unsigned col,float us,float vs,floa
     route.step[route.steps++]=WORD(hashes[h]-1+skip);
 }
 static int compile(){
-    preset(0);renderer=3;tune=TEX|LOD|SUN|CLEARZ;plan();
+    preset(0);city=0;plan();
     width=1024;height=768;rich=1;compiling=1;
+    // Fixed UV endpoints are part of the scene. Both ranges in 1.8 use
+    // the same 710 x 15 sky rows (ROUTE.DAT offset 5700, commit 813a050e).
+    // Repartitioning visible rectangles changes CIF interpolation rounding.
+    // fineSky can still remove completely occluded spans.
+    FILE *layout=fopen("tools/sky18.dat","rb");if(!layout)return 5;
+    if(fread(route.sky[0],1,sizeof(route.sky[0]),layout)!=sizeof(route.sky[0])||
+       fgetc(layout)!=EOF||fclose(layout))return 6;
+    memcpy(route.sky[1],route.sky[0],sizeof(route.sky[0]));
     int rejected=0;
     for(extended=0;extended<=1;extended++){
         for(int k=0;k<710;k++){
             clockT=k<630?k/629.f:k<702?(k-630)/71.f:(k-702+.4f)/8;
-            travel();memset(count,0,sizeof(count));blockCount=0;
+            travel();memset(count,0,sizeof(count));
             route.start[extended][k]=route.steps;
             memset(covered,0,sizeof(covered));
             depthPass=1;world();
-            memset(count,0,sizeof(count));blockCount=0;
-            fineCount=0;depthPass=0;world();skyMask(k);finePass(k);
+            memset(count,0,sizeof(count));
+            fineCount=0;depthPass=0;world();finePass(k);
         }
         route.start[extended][710]=route.steps;
     }
@@ -87,7 +95,6 @@ static int compile(){
     fprintf(out,"#define ROUTE_HASH %uu\n",h);fclose(out);
     printf("extra faces %d occluded motes %d empty motes %d\n",extraFaces,extraMotes,emptyMotes);
     printf("sky spans %d/%d omitted, cells %d -> %d\n",spanSkip,spanCount,skyBefore,skyAfter);
-    printf("sky cells %d of %d\n",skyCells,1420*300);
     printf("%d vertices %d surfaces %d steps %d rejected\n",route.points,route.faces,route.steps,rejected);
     return 0;
 }

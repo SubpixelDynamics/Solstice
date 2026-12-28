@@ -1,7 +1,9 @@
 """Build, stage and test the exact kit that will go into the release."""
 from pathlib import Path
 import os
-import shutil
+import tempfile
+from zipfile import ZipFile
+from package import package
 import subprocess
 import sys
 
@@ -9,13 +11,14 @@ root = Path(__file__).resolve().parent
 os.chdir(root)
 for var, rel in [('CIFVSDIR', 'VC6-SP6'), ('CIFSDK', 'ATI-SDK/include'),
                  ('CIFDX', 'DirectX-SDK/include/directx/5.0')]:
-    os.environ.setdefault(var, str(root.parent / rel))
+    path = root.parent / rel
+    if not path.is_dir():
+        path = root.parent.parent / rel
+    os.environ.setdefault(var, str(path))
 subprocess.run(['cmd.exe', '/d', '/c', 'build.cmd'], check=True)
-subprocess.run(['cmd.exe', '/d', '/c', r'tools\test_route.cmd'], check=True)
-shutil.copyfile('build/CIFPROBE.EXE', 'kit/BENCH.EXE')
-for name in ('VEIL.DAT','ROUTE.DAT','VAULT17.DAT','PRELIT.DAT','JUNGLE.DAT','SKY.DAT','DEEP.DAT'):
-    shutil.copyfile('assets/'+name,'kit/'+name)
-shutil.copyfile('assets/CITY.DAT', 'kit/CITY.DAT')
-shutil.copyfile('assets/QUALITY.DAT', 'kit/QUALITY.DAT')
-for script in ('test_options.py', 'package.py'):
-    subprocess.run([sys.executable, script], check=True)
+subprocess.run(['cmd.exe', '/d', '/c', r'tools\check_submission.cmd'], check=True)
+with tempfile.TemporaryDirectory(dir=root/'build') as tmp:
+    with ZipFile(package()) as release:
+        release.extractall(tmp)
+    subprocess.run([sys.executable, 'test_options.py'], check=True,
+                   env=dict(os.environ, SOLSTICE_KIT=tmp))

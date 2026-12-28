@@ -4,6 +4,14 @@ static int diagnostic;
 static const char *diagNames[]={"off","sync","material","cpu","prepare","replay","flat","opaque","noz","nopvs","live","tl","mesh","earlysky",NULL};
 static const char *passNames[]={"sky","opaque","detail","lightmap","water","effects","title"};
 struct MaterialRow {double select,draw,area;int selections,calls,triangles;};
+// One row per material binding, including all of its batches. Keep timing
+// on the original draw calls, even if multiple effects share a texture.
+struct Binding {
+    int frame,pass,source,texture;
+    MaterialRow data;
+};
+static Binding *bindings,*binding;
+static int bindingCount,bindingLimit;
 struct StateRow {double elapsed;int calls;};
 enum { CPU_CACHE=6, CPU_STAGES=7 };
 struct CpuRow {double ms[CPU_STAGES];int faces,marks;};
@@ -63,17 +71,31 @@ struct FaceClock {
     ~FaceClock(){if(cpu)cpuPart(0);}
 };
 static void trackMaterial(int pass,int source,int texture){
-    if(recording&&diagnostic==MATERIALS)
+    if(recording&&diagnostic==MATERIALS){
         currentMaterial=&materialRows[pass][source+1][texture+1];
+        binding=NULL;
+        if(bindingCount<bindingLimit){
+            binding=bindings+bindingCount++;
+            memset(binding,0,sizeof(*binding));
+            binding->frame=int(recording-stageRows);
+            binding->pass=pass;binding->source=source;binding->texture=texture;
+        }else bindingCount=bindingLimit+1;
+    }
 }
 static void measureDraw(void **points,int n,double elapsed){
     MaterialRow &row=*currentMaterial;
+    double area=0;
     row.draw+=elapsed;row.calls++;row.triangles+=n/3;
     // Submitted, clipped screen area. No simulation of depth or alpha rejection.
     for(int i=0;i<n;i+=3){
         const C3D_VTCF &a=*(C3D_VTCF*)points[i],&b=*(C3D_VTCF*)points[i+1],&c=*(C3D_VTCF*)points[i+2];
         double twice=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
-        row.area+=(twice<0?-twice:twice)*.5;
+        area+=(twice<0?-twice:twice)*.5;
+    }
+    row.area+=area;
+    if(binding){
+        MaterialRow &b=binding->data;
+        b.draw+=elapsed;b.calls++;b.triangles+=n/3;b.area+=area;
     }
 }
 static FILE *diagFile(const char *name,int trial,const char *header){
@@ -116,9 +138,25 @@ static int writeDiag(int trial,int n){
                     r.selections,r.select,r.calls,r.draw,r.triangles,r.area,n?r.area/(double)width/height/n:0.);
         }
         if(!closeDiag(f))return 0;
+        if(bindingCount>bindingLimit)return 0;
+        f=diagFile("DRAWS",trial,"trial,frame,pass,source,texture,select_ms,draw_ms,calls,triangles,projected_pixels");
+        if(!f)return 0;
+        for(int i=0;i<bindingCount;i++){
+            const Binding &b=bindings[i];const MaterialRow &d=b.data;
+            fprintf(f,"%d,%d,%s,%d,%d,%.6f,%.6f,%d,%d,%.3f\n",trial,b.frame,passNames[b.pass],b.source,b.texture,d.select,d.draw,d.calls,d.triangles,d.area);
+        }
+        if(!closeDiag(f))return 0;
+        f=diagFile("COVER",trial,"trial,frame,group,triangles,projected_pixels");
+        if(!f)return 0;
+        static const char *groups[]={"opaque","reflections","water","glow_and_streaks","motes"};
+        for(int k=0;k<n;k++)for(int g=0;g<5;g++){
+            const StageRow &s=stageRows[k];
+            fprintf(f,"%d,%d,%s,%d,%.3f\n",trial,k,groups[g],s.triangles[g],s.pixels[g]);
+        }
+        if(!closeDiag(f))return 0;
         f=diagFile("STATES",trial,"trial,state,calls,elapsed_ms");
         if(!f)return 0;
-        for(int k=0;k<37;k++)if(stateRows[k].calls)
+        for(k=0;k<37;k++)if(stateRows[k].calls)
             fprintf(f,"%d,%s,%d,%.6f\n",trial,stateNames[k],stateRows[k].calls,stateRows[k].elapsed);
     }
     return closeDiag(f);

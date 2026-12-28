@@ -3,3 +3,4 @@
 *.yml text eol=lf
 kit/README.TXT text eol=crlf
 assets/*.DAT binary
+kit/TEST.BAT text eol=crlf
