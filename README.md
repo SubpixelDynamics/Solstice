@@ -8,6 +8,10 @@ Solstice is a standalone ATI3DCIF benchmark for the ATI Rage Pro. Five fixed 630
 
 ![Neon Rain at 640x480, captured in Windows 98 on an emulated 4 MB Rage Pro](docs/neon-rain.png)
 
+## Solstice 1.10 hardware tests
+
+Start with **PULSE.BAT**, then **VEIL.BAT** and **DAWN.BAT** if time permits. Zip the LOGS folder and matching batch reports, including failures. For the optional 41-flight diagnostic suite, use **TEST110.BAT**.
+
 ## Pulse geometry preparation
 
 Use **FLYPULSE.BAT** for the 630-frame Sun Vault flight. **PULSE.BAT** compares Veil and Pulse with the same visibility bank and texture set. See [Pulse results](PULSE.md).

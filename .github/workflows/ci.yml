@@ -124,15 +124,25 @@ jobs:
           cat > notes.md <<'NOTES'
           ## Solstice 1.10 for Windows 98
 
-          Extract into a fresh writable folder with 128 MB free and run **TEST110.BAT**. Keep it focused through mode changes. This battery runs 41 separate flights and continues after process failures.
+          **Run PULSE.BAT first** for a short hardware comparison, or **FLYPULSE.BAT** to watch the full 630-frame flight. Extract the entire Win98 ZIP to a fresh writable folder, use your installed ATI3DCIF driver and keep the benchmark focused. Pulse is opt-in.
 
-          The new tests cover draw order, sprite overdraw, large walls, filtering and perspective, buffer traffic and repeatability. Timed trials are separate from image checks. The included RANK110.PY produces separate pixel-perfect and quality-adjusted results on a modern host.
+          ### What's changed since 1.9
 
-          Please zip LOGS and TEST110.TXT and include card, bus, VRAM, driver, refresh rate, CPU and clock. Review machine details before sharing. Include CURRENT.TXT and LASTRUN.TXT for incomplete runs.
+          Lean and Swift cut CPU and CIF submission overhead. Dawn skips covered sky, Veil drops hidden opaque, water and effects triangles, and Pulse speeds up live transforms, lighting, clipping and sprite preparation. Pulse uses the same textures and visibility files as Veil.
+
+          In optimized 86Box with Win98 at 640x480x16, Pulse averaged **102.36 FPS** versus **93.61 FPS** for Veil (median of three full-flight averages). Preparation fell from 4.70 to 3.79 ms. All 718 paired backbuffers matched with the same VRAM usage. Real Rage Pro results are still needed.
+
+          ### Hardware tests in priority order
+
+          1. **PULSE.BAT** times Veil and Pulse, checks Veil against itself, then compares Pulse against Veil.
+          2. **VEIL.BAT** isolates opaque and water/effects savings. **DAWN.BAT** measures sky savings.
+          3. Optional **TEST110.BAT** runs 41 Swift-based diagnostics covering fill rate, draw order, filtering, buffer traffic and repeatability. Allow 128 MB free. RANK110.PY separates pixel-perfect and quality-adjusted results on a modern host.
+
+          These batches continue after a process returns an error. A driver hang can still block progress. Please zip **LOGS** and the matching batch reports (PULSE.TXT, VEIL.TXT, DAWN.TXT or TEST110.TXT), including failures. Include CURRENT.TXT and LASTRUN.TXT for incomplete runs. Mention the CPU, clock, card, bus, VRAM, driver and refresh rate. Review machine details before sharing.
 
           NOTES
           source_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          printf '\n[Ranking guide](%s/blob/%s/FILL110.md) · [Testing guide](%s/blob/%s/kit/README.TXT) · [Source for this build](%s/tree/%s)\n' \
+          printf '\n[Ranking guide](%s/blob/%s/FILL110.md) Â· [Testing guide](%s/blob/%s/kit/README.TXT) Â· [Source for this build](%s/tree/%s)\n' \
             "$source_url" "$GITHUB_SHA" "$source_url" "$GITHUB_SHA" "$source_url" "$GITHUB_SHA" >> notes.md
           gh release create "$tag" "$zip" SHA256SUMS.txt \
             --target "$GITHUB_SHA" --title "Solstice Benchmark 1.10 (build $GITHUB_RUN_NUMBER)" \
