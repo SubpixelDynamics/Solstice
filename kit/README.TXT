@@ -1,6 +1,20 @@
 SOLSTICE   /   BENCHMARK EDITION   1.8-dev
 Five flights  |  Windows 98  |  ATI3DCIF  |  DirectDraw
 
+PATHS.BAT runs seven 72-frame Accelerated tests at 640x480 with blit.
+Keep the entire LOGS folder. The default --path base uses the previous
+renderer. triangles and reflections remove occluded geometry. rings
+reuses matching orrery meshes. sprites specializes unclipped particles.
+live combines those four. packed precomputes live geometry in system RAM,
+verifies decompression and times playback separately. Setup is excluded.
+The stream limit is 112 MiB. Use a short run first on low-memory machines.
+Do not rank packed playback against real-time geometry generation.
+
+--checkpixels with any non-base path compares with base at identical
+settings before timing. A single differing 16-bit pixel fails the run.
+Use Accelerated or Showcase with high geometry, --pvs both, 640x480
+and 72 or 630 frames. Leave adaptive and --diag off for these paths.
+
 This is a standalone, non-playable benchmark. No game files are required.
 Target hardware is a Rage Pro AGP with a working 16-bit DirectDraw mode
 and ATI3DCIF.DLL. The development guest uses ATI3DCIF 4.10.2628.

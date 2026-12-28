@@ -5,7 +5,10 @@ static const char *visibilityNames[]={"base","geometry","particles","both",NULL}
 static int checkView(const Test *c,int index,float time,WORD *ref,int pass,int &changes,int &saved){
     Vault::frameIndex=index;
     slot=0;
-    if(!Vault::prepare(c,time)||!clearColor(0x152739,0)||!bindTarget()||
+    if(Vault::pathFlags&Vault::PACKED){
+        if(!restorePacked(index,time))return 0;
+    }else if(!Vault::prepare(c,time))return 0;
+    if(!clearColor(0x152739,0)||!bindTarget()||
        !depthClear(c->depth==2||useFill?2:1)||!baseState(c,pool)||!beginRender())return 0;
     if(c->fog&&!val(C3D_ERS_FOG_EN,1))return 0;
     if(!Vault::render(c,time)||!endRender())return 0;
@@ -27,20 +30,21 @@ static int checkView(const Test *c,int index,float time,WORD *ref,int pass,int &
 static int compareViews(const Test *c){
     WORD *ref=(WORD*)malloc(width*height*2);
     if(!ref)return error("pixel reference",0);
-    int mode=Vault::visibility,saved=0,total=0,done=0;
+    int path=Vault::pathFlags,mode=Vault::visibility,saved=0,total=0,done=0;
     cacheStates=1;
     for(int i=0;i<frames+8&&pump();i++){
         int index=i>=frames?702+i-frames:frames==72?630+i:i;
         float time=i>=frames?(i-frames+.4f)/8.f:(float)i/(frames-1);
         int changes=0;
-        Vault::visibility=0;
+        Vault::pathFlags=0;
+        Vault::visibility=path?mode:0;
         if(!checkView(c,index,time,ref,0,changes,saved))break;
-        Vault::visibility=mode;
+        Vault::pathFlags=path;Vault::visibility=mode;
         if(!checkView(c,index,time,ref,1,changes,saved)||!present(c->blit))break;
         total+=changes;done++;
         if(!(done%32)){note("PIXEL_PROGRESS views=%d changed=%d",done,total);durable(logFile);}
     }
-    free(ref);Vault::visibility=mode;
+    free(ref);Vault::pathFlags=path;Vault::visibility=mode;
     note("PIXEL_CHECK views=%d changed=%d triangles_saved=%d",done,total,saved);
     durable(logFile);
     return done==frames+8&&!total?1:error("pixel comparison",total);

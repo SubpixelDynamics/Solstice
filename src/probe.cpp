@@ -815,9 +815,23 @@ static int emitCachedFace(const Surface &f){
     fastFaces++;
     return 1;
 }
+struct RingQuad {V a,b,c,d;unsigned color;};
+static RingQuad *ringWrite;
+static int smallSprite(V,V,V,V,float,unsigned,float);
 static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs=1,float du=0,float dv=0){
 #ifdef ROUTE_COMPILER
     if(compiling){recordFace(m,a,b,c,d,col,us,vs,du,dv);return;}
+    if(bakingMirror){bakeReflection(m,a,b,c,d,col,us,vs,du,dv);return;}
+#else
+    if(m==6&&(pathFlags&SPRITES)&&emission==1&&smallSprite(a,b,c,d,us,col,du))return;
+    if(ringWrite){
+        ringWrite->a=a;ringWrite->b=b;ringWrite->c=c;ringWrite->d=d;
+        ringWrite->color=col;ringWrite++;
+    }
+    if(mirrorMask){
+        int ordinal=mirrorOrdinal++;
+        if(ordinal<256&&(mirrorMask[ordinal>>3]&(1<<(ordinal&7)))){culled++;return;}
+    }
 #endif
     FaceClock timer(batchFace!=NULL);
     if(renderer&&mirror&&(outsideWater(a)&outsideWater(b)&outsideWater(c)&outsideWater(d))){culled++;return;}
@@ -970,7 +984,7 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     }
     if(cpu)cpuPart(5);
 #ifdef ROUTE_COMPILER
-    if(m!=6&&occluded(proj,n))return;
+    if(!mirror&&m!=6&&occluded(proj,n))return;
 #endif
     if((tune&OCC)&&hidden(proj,n,m))return;
     if(direct){expandQuad(m,proj);return;}
@@ -1009,6 +1023,40 @@ static void slab(int m,float x,float y,float z,float w,float h,float d,unsigned 
 struct Halo{V p;float w,h;unsigned col;};
 static Halo halos[1024];
 static int haloCount;
+// Keep the original operation order for camera rounding, atlas UVs and fog.
+// Fall back to the polygon path for clipped or octagonal sprites.
+// VC6 otherwise adds the unrounded atlas offsets in x87 registers.
+static float atlasEnd(float lo,float span){
+    float result;
+    __asm {
+        fld lo
+        fadd span
+        fstp result
+    }
+    return result;
+}
+static int smallSprite(V a0,V a1,V a2,V a3,float uv,unsigned col,float offset){
+    Point q[4];
+    q[0].p=camera(a0);q[1].p=camera(a1);
+    q[2].p=camera(a2);q[3].p=camera(a3);
+    if(q[1].p.x-q[0].p.x>q[0].p.z*.12f)return 0;
+    for(int i=0;i<4;i++)if(pointClip(q[i].p))return 0;
+    if(count[6]+6>12288){overflow=1;return 1;}
+    float lo=.03125f+offset*.4375f,scale=uv*.4375f;
+    q[0].u=q[3].u=q[0].v=q[1].v=lo;
+    q[1].u=q[2].u=q[2].v=q[3].v=atlasEnd(lo,scale);
+    C3D_VTCF *out=list[6]+count[6];
+    for(i=0;i<4;i++){
+        C3D_VTCF &v=out[i];V a=q[i].p;
+        project(v,a,1.f/a.z,q[i]);
+        v.r=float((col>>16)&255);v.g=float((col>>8)&255);v.b=float(col&255);
+        v.a=.74f*clamp((a.z-12.f)*(1.f/55.f));
+    }
+    // Match face()'s float store before x87 alpha conversion.
+    for(i=0;i<4;i++)out[i].a=255.f*(1.f-out[i].a);
+    expandQuad(6,out);
+    return 1;
+}
 static void sprite(V p,float w,float h,unsigned col){
     if(!rich||mirror)return;
     float uv=1;
@@ -1125,6 +1173,14 @@ static void starburst(V p,float size,unsigned col){
     V x=R*size,y=U*size;
     face(26,p-x+y,p+x+y,p+x-y,p-x-y,col);
 }
+// Cache the rounded world-space arguments before mirror rejection. The two
+// passes have separate transforms and may select different ring resolutions.
+struct RingCache {
+    RingQuad faces[2*96];
+    float spec[96];
+    int segments;
+};
+static RingCache ringCache[3];
 static void engine(){
 #ifdef ROUTE_COMPILER
     if(compiling){recordFace(52,V(),V(),V(),V(),0,1,1,0,0);return;}
@@ -1149,16 +1205,29 @@ static void engine(){
     if(!mirror)face(27,V(-2.8f,1.66f,29.2f),V(2.8f,1.66f,29.2f),V(2.8f,1.66f,34.8f),V(-2.8f,1.66f,34.8f));
     float distO=(tune&LOD)?camera(o).z:0.0f;
     for(int l=0;l<3;++l){
-        float t=clockT*(l+1)*3.6f+l*1.9f,tilt=.6f+l*.38f;
-        V ex(C(t),0,S(t)),ey(-S(t)*C(tilt),S(tilt),C(t)*C(tilt));
-        V thick(-S(t)*S(tilt)*.14f,-C(tilt)*.14f,C(t)*S(tilt)*.14f);
-        float r=2.35f+l*.68f,rin=r-.22f;
         int gi=choice[GEOM];
         if(tune&LOD){
             if(distO>13.0f&&gi>1)gi=1;
             if(distO>28.0f&&gi>0)gi=0;
         }
         int rings=segments[gi];
+        RingCache &cache=ringCache[l];
+        if((pathFlags&RINGS)&&!mirror&&cache.segments==rings){
+            for(int j=0;j<rings;j++){
+                const RingQuad &front=cache.faces[2*j],&side=cache.faces[2*j+1];
+                float spec=cache.spec[j];
+                face(24,front.a,front.b,front.c,front.d,front.color);
+                if(j%(rings/4)==0&&spec>.6f)starburst(front.a+U*.025f,(spec-.6f)*3.6f,0xffecb4);
+                face(1,side.a,side.b,side.c,side.d,side.color);
+                if(j%(rings/8)==0)glow(front.a,.36f+.32f*spec,.36f+.32f*spec,0xffc13c);
+            }
+            continue;
+        }
+        if((pathFlags&RINGS)&&mirror){cache.segments=rings;ringWrite=cache.faces;}
+        float t=clockT*(l+1)*3.6f+l*1.9f,tilt=.6f+l*.38f;
+        V ex(C(t),0,S(t)),ey(-S(t)*C(tilt),S(tilt),C(t)*C(tilt));
+        V thick(-S(t)*S(tilt)*.14f,-C(tilt)*.14f,C(t)*S(tilt)*.14f);
+        float r=2.35f+l*.68f,rin=r-.22f;
         float spPhase=clockT*15.0f+l*1.6f+angle,cPh=C(spPhase),sPh=S(spPhase);
         const float *rc=ringC[gi],*rs=ringS[gi],*rc3=ringC3[gi],*rs3=ringS3[gi];
         for(int i=0;i<rings;++i){
@@ -1167,10 +1236,12 @@ static void engine(){
             float spec=.5f+.5f*(rc3[i]*cPh-rs3[i]*sPh);
             unsigned gold=(unsigned)(118+137*spec);
             face(24,p,q,o+ex*(rin*cb)+ey*(rin*sb),o+ex*(rin*ca)+ey*(rin*sa),gold*65793u);
+            if(ringWrite)cache.spec[i]=spec;
             if(i%(rings/4)==0&&spec>.6f)starburst(p+U*.025f,(spec-.6f)*3.6f,0xffecb4);
             face(1,p,q,q+thick,p+thick,0xffbd6c);
             if(i%(rings/8)==0)glow(p,.36f+.32f*spec,.36f+.32f*spec,0xffc13c);
         }
+        ringWrite=NULL;
     }
     float a0=clockT*8.0f,ca8=C(a0),sa8=S(a0);
     for(int j=0;j<8;++j){
@@ -1270,6 +1341,7 @@ static void cachedWorld(){
     int reject=diagnostic==NO_PVS?0:32768;
     if(reject&&width==640&&height==480&&diagnostic!=NO_Z&&(visibility&1))reject|=16384;
     int *index=route.start[extended];
+    const BYTE *partial=route.partial[extended][frameIndex];
     for(int i=index[frameIndex];i<index[frameIndex+1];i++){
         int code=route.step[i];
         if(code&reject){culled++;continue;}
@@ -1280,12 +1352,32 @@ static void cachedWorld(){
             case 51:silk(a.x,a.y,a.z,b.x);break;
             case 52:engine();break;
             case 53:waterTile(a.x);break;
-            default:
-                if(emitCachedFace(f))break;
-                batchFace=&f;
-                face(f.material,a,b,route.point[f.index[2]].world,route.point[f.index[3]].world,
-                     f.tint,f.us,f.vs,f.du,f.dv);
-                batchFace=NULL;
+            default:{
+                int mask=0,m=f.material,start=0;
+                if((code&8192)&&(pathFlags&PARTIAL)){
+                    mask=*partial++;
+                    if(renderer==4){
+                        if(m==2)m=a.x<0?15:16;
+                        else if(m==3&&a.y<.12f&&f.us==2)m=a.x<0?17:18;
+                    }
+                    start=count[m];
+                }
+                if(!emitCachedFace(f)){
+                    batchFace=&f;
+                    face(f.material,a,b,route.point[f.index[2]].world,route.point[f.index[3]].world,
+                         f.tint,f.us,f.vs,f.du,f.dv);
+                    batchFace=NULL;
+                }
+                if(mask&&count[m]-start==3*(mask>>4)){
+                    int dst=start;
+                    for(int src=start;src<count[m];src+=3,mask>>=1){
+                        if(mask&1)continue;
+                        if(dst!=src)memcpy(list[m]+dst,list[m]+src,3*sizeof(C3D_VTCF));
+                        dst+=3;
+                    }
+                    count[m]=dst;
+                }
+            }
         }
     }
     motesFX();
@@ -1404,10 +1496,7 @@ static int page(int m,float x,float y,float w,float h,float s,float t,float u,fl
     trackMaterial(m==11?6:0,m,m);
     tris+=2;return state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(m)].handle)&&submit(0,6);
 }
-static int prepare(const Test *test,float time){
-    blockCount=culled=fastFaces=fallbackFaces=0;emission=1;clockT=time;rich=test->effects;if(city==4)jungleTravel();else if(city==3)diveCamera();else if(city==2)flyCamera();else if(city)cityTravel();else travel();tris=overflow=mirror=0;
-    haloCount=0;memset(count,0,sizeof(count));
-    if((city<2||city==4)&&choice[REFLECT]){mirror=1;if(city==4)jungle();else if(city)metropolis();else if(choice[REFLECT]==2&&!renderer)world();else{
+static void reflectedWorld(){
         engine();
         // One reflected silhouette per nearby pier, no mirrored trim or lamps.
         if(renderer>=2)for(int k=0;k<6;k++)for(int side=-1;side<=1;side+=2){
@@ -1416,6 +1505,16 @@ static int prepare(const Test *test,float time){
             V half(.7f,0,.7f*side);
             wall(2,foot-half,foot+half,5.8f,0xa69dba);
         }
+}
+static int prepare(const Test *test,float time){
+    blockCount=culled=fastFaces=fallbackFaces=0;emission=1;clockT=time;rich=test->effects;if(city==4)jungleTravel();else if(city==3)diveCamera();else if(city==2)flyCamera();else if(city)cityTravel();else travel();tris=overflow=mirror=0;
+    if(pathFlags&RINGS)for(int l=0;l<3;l++)ringCache[l].segments=0;
+    haloCount=0;memset(count,0,sizeof(count));
+    if((city<2||city==4)&&choice[REFLECT]){mirror=1;if(city==4)jungle();else if(city)metropolis();else if(choice[REFLECT]==2&&!renderer)world();else{
+        mirrorOrdinal=0;
+        mirrorMask=(pathFlags&MIRROR_MASK)&&frameIndex>=0?route.reflection[extended][frameIndex]:NULL;
+        reflectedWorld();
+        mirrorMask=NULL;
     }mirror=0;}
     if(city==4)jungle();else if(city==2)skyway();else if(city==3)trench();else if(city)metropolis();else if(advanced()&&frameIndex>=0&&diagnostic!=LIVE)cachedWorld();else world();
     for(int j=0;j<haloCount;j++){
@@ -1772,6 +1871,7 @@ static void restoreProjection(int i){
         Vault::count[j]=r.n[j];memcpy(Vault::list[j],p,r.n[j]*sizeof(*p));p+=r.n[j];
     }
 }
+#include "packed.h"
 #include "compare.h"
 static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *status)
 {
@@ -1805,7 +1905,9 @@ static int bench(const Test *c,Texture *a,Texture *b,int trial,const char *statu
             Vault::frameIndex=choice[GEOM]!=2?-1:trial==-2?702+frame:trial<0?0:
                 frames==630?frame:frames==72?630+frame:-1;
             if(diagnostic==REPLAY&&trial>0)restoreProjection(frame);
-            else if(!Vault::prepare(c,phase))goto fail;
+            else if((Vault::pathFlags&Vault::PACKED)&&trial!=-1){
+                if(!restorePacked(Vault::frameIndex,phase))goto fail;
+            }else if(!Vault::prepare(c,phase))goto fail;
             if(cpu)finishCPU(before);
             markStage(0);if(recording)recording->culled=Vault::culled;t.submit+=nowMS()-before;
         }else{
@@ -2028,6 +2130,10 @@ static int runCase(const Test *c)
     }else if(c->kind==TEXTURE||c->kind==UPLOAD){if(!makeTexture(&a,c)){r=0;goto done;}texture=&a;
         if((c->switches==1 || c->id==224) && !makeTexture(&b,c)){r=0;goto done;}}
     if(!c->residents)note("WORKSET count=%d bytes=%u",(texture?1:0)+(b.handle?1:0),a.allocated+b.allocated);
+    if(Vault::pathFlags&Vault::PACKED){
+        checkpoint("build_packed");
+        if(!buildPacked(c)){r=0;goto done;}
+    }
     if(c->pattern>=0||c->gradient||c->residents||(captureAll&&c->id>=300)){
         checkpoint("workload_capture");
         if(captureAll&&!profiling){
@@ -2110,6 +2216,7 @@ static void usage(void){
     puts("--tracebind");
     puts("--checkpixels");
     puts("--pvs base geometry particles both");
+    puts("--path base triangles reflections rings sprites live packed");
     puts("--present flip blit");
     puts("--diag off sync material cpu prepare flat opaque noz nopvs live tl mesh earlysky");
     puts("--target 20 30");
@@ -2160,6 +2267,12 @@ int main(int argc,char **argv)
             continue;
         }
         if(!strcmp(argv[i],"--checkpixels")){checkPixels=1;continue;}
+        if(!strcmp(argv[i],"--path")){
+            if(++i==argc)return 2;
+            for(pathIndex=0;pathNames[pathIndex]&&stricmp(argv[i],pathNames[pathIndex]);pathIndex++);
+            if(!pathNames[pathIndex])return 2;
+            Vault::pathFlags=pathModes[pathIndex];continue;
+        }
         if(!strcmp(argv[i],"--pvs")){
             if(++i==argc)return 2;
             int k=0;
@@ -2221,6 +2334,8 @@ int main(int argc,char **argv)
     }
     if(diagnostic)profiling=1;
     plan();presentAll=1;
+    if(pathIndex&&(!advanced()||diagnostic||adaptive||Vault::visibility!=3||
+       width!=640||height!=480||choice[GEOM]!=2||(frames!=72&&frames!=630)))return 2;
     if(checkPixels&&(!advanced()||diagnostic||!Vault::visibility||width!=640||height!=480||
                      choice[GEOM]!=2||(frames!=72&&frames!=630)))return 2;
     if(dry){
@@ -2229,6 +2344,7 @@ int main(int argc,char **argv)
     }
     if(!QueryPerformanceFrequency(&frequency))frequency.QuadPart=0;
     if(!startLogs()){fputs("Cannot create committed logs in current directory.\n",stderr);return 1;}configure(cases);machineInfo(argc,argv);checkpoint("startup");
+    note("OPTION --path %s",pathNames[pathIndex]);
     note("OPTION --pvs %s",visibilityNames[Vault::visibility]);
     note("OPTION --present %s",cases->blit?"blit":"flip");
     fprintf(summaryFile,"Presentation: %s%s\n",cases->blit?"blit":"flip",traceBind?" (binding diagnostic)":"");
@@ -2270,6 +2386,7 @@ int main(int argc,char **argv)
 cleanup:
     checkpoint("device_close");closeDevice();if(window){if(IsWindowVisible(window))ShowCursor(TRUE);DestroyWindow(window);window=NULL;}
     free(waitRows);free(cpuRows);
+    for(i=0;i<710;i++)free(packedFrames[i].stream);
     for(i=0;i<72;i++)free(replay[i].v);
     _controlfp(oldControl,_MCW_PC|_MCW_RC);
     note("SUMMARY verified_samples=%d api_ok_unverified=%d failed=%d skipped=%d aborted=%d fatal=%d",verified,unverified,failures,skipped,aborted,fatal);

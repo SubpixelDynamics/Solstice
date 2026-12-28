@@ -86,7 +86,7 @@ static int checkRoute(){
     makeCases();preset(0);choice[REFLECT]=1;tune=LATE|SUN|TEX|CLEARZ|LOD;
     int different=0;
     for(renderer=3;renderer<=4;renderer++)for(extended=0;extended<=1;extended++){
-        plan();int total=0,saved=0;omittedStatic=omittedFX=0;
+        plan();int total=0,saved=0,extra=0;omittedStatic=omittedFX=0;
         for(int k=0;k<710;k++){
 #ifdef SEAM_TEST
             // Regressions observed in the center-only compiler's CIF output.
@@ -125,7 +125,24 @@ static int checkRoute(){
                 if(different<4)printf("depth mismatch at %d\n",k);
                 different++;
             }
+            for(m=0;m<28;m++){
+                counts[m]=count[m];memcpy(baseline[m],list[m],sizeof(C3D_VTCF)*count[m]);
+            }
+            pathFlags=RINGS|SPRITES;
+            if(!prepare(cases,time))return 24;
+            for(m=0;m<28;m++)
+                if(counts[m]!=count[m]||memcmp(list[m],baseline[m],sizeof(C3D_VTCF)*count[m]))return 25;
+            pathFlags=ALL_LIVE;
+            if(!prepare(cases,time))return 26;
+            int oldStatic=omittedStatic,oldFX=omittedFX;
+            raster();raster(1);
+            if(memcmp(reference,depth,sizeof(depth)))return 27;
+            extra+=omittedStatic-oldStatic+omittedFX-oldFX;
+            omittedStatic=oldStatic;omittedFX=oldFX;
+            pathFlags=0;
         }
+        printf("additional triangles culled=%d\n",extra);
+        if(!extra)return 28;
         if(!omittedStatic||!omittedFX||omittedStatic+omittedFX!=saved)return 23;
         printf("fine static=%d effects=%d samples=%dx%d\n",omittedStatic,omittedFX,sampleW,sampleH);
         printf("renderer=%d extended=%d base_triangles=%d hidden=%d depth mismatches=%d\n",renderer,extended,total,saved,different);

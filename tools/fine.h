@@ -88,8 +88,19 @@ static void bakeMote(int i,V p,float size){
         if(count[6])extraMotes++;else emptyMotes++;
     }
 }
+// Test the reflected geometry against static opaque depth, never against
+// the translucent water. Keep the original ordering of all surviving faces.
+static void bakeReflection(int m,V a,V b,V c,V d,unsigned col,float us,float vs,float du,float dv){
+    int idx=mirrorOrdinal++,before=count[m];
+    if(idx>=256)exit(15);
+    bakingMirror=0;
+    face(m,a,b,c,d,col,us,vs,du,dv);
+    bakingMirror=1;
+    if(before<count[m]&&hiddenFan(list[m]+before,count[m]-before))
+        route.reflection[extended][frameIndex][idx>>3]|=BYTE(1<<(idx&7));
+}
 static void finePass(int k){
-    int first=route.start[extended][k];
+    int first=route.start[extended][k],partial=0;
     memset(fineZ,0,sizeof(fineZ));
     int j;
     for(int mode=0;mode<4;mode++){
@@ -107,7 +118,20 @@ static void finePass(int k){
         int m=route.face[code&8191].material;
         if(hiddenFan(list[m]+fineStart[j],fineEnd[j]-fineStart[j])){
             code|=16384;extraFaces++;
+        }else{
+            int n=(fineEnd[j]-fineStart[j])/3,bits=0;
+            if(n<2||n>4)continue;
+            for(int i=0;i<n;i++)if(behind(list[m]+fineStart[j]+3*i))bits|=1<<i;
+            if(bits){
+                if(partial>=128)exit(14);
+                code|=8192;
+                route.partial[extended][k][partial++]=BYTE((n<<4)|bits);
+            }
         }
     }
-    frameIndex=k;compiling=0;choice[PARTICLES]=8;motesFX();compiling=1;
+    frameIndex=k;compiling=0;choice[PARTICLES]=8;motesFX();
+    memset(count,0,sizeof(count));
+    mirrorOrdinal=0;mirror=bakingMirror=1;
+    reflectedWorld();
+    mirror=bakingMirror=0;compiling=1;
 }

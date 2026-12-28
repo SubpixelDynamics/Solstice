@@ -11,11 +11,20 @@ struct Route {
     int start[2][711]; // 630 long + 72 short + 8 capture views, plus sentinel
     unsigned sky[2][710][15];
     BYTE moteSkip[2][710][56];
+    BYTE partial[2][710][128]; // high nibble = emitted count, low = rejected triangles
+    BYTE reflection[2][710][32]; // reflected face ordinals, including clipped faces
     LightPoint point[16384];
     Surface face[8192];
     WORD step[3000000];
 };
 static Route route;
+enum PathFlags { PARTIAL=1, MIRROR_MASK=2, RINGS=4, SPRITES=8, ALL_LIVE=15, PACKED=16 };
+static int pathFlags,mirrorOrdinal;
+static const BYTE *mirrorMask;
+#ifdef ROUTE_COMPILER
+static int bakingMirror;
+static void bakeReflection(int,V,V,V,V,unsigned,float,float,float,float);
+#endif
 static int visibility=3;
 static int frameIndex=-1,stamp;
 static const Surface *batchFace;

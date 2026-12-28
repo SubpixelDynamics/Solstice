@@ -19,7 +19,7 @@ for row in run('--help').splitlines()[1:-1]:
  flag,*options=row.split()
  for v in options:
   args=flag+' '+v
-  if flag=='--pvs' or (flag=='--diag' and v in ('nopvs','live','earlysky')):
+  if flag in ('--pvs','--path') or (flag=='--diag' and v in ('nopvs','live','earlysky')):
    args+=' --renderer accelerated'
   budget=flag=='--budget' and v!='auto' and int(v)<1925
   w,h,n,b,tot,passes=plan(args,int(budget))
@@ -40,16 +40,19 @@ single=plan('--renderer single')
 hybrid=plan('--renderer hybrid')
 assert single[2]==16 and hybrid[2]==18 and single[3]<hybrid[3]<450000
 assert plan('--renderer hybrid --detail off')[2]==single[2]
-for arg in ['--renderer','--renderer fake','--renderer single --scene deep','--renderer single --preset 8','--renderer single --format rgb565','--renderer single --size 128','--renderer hybrid --mips off','--renderer hybrid --lights 3','--renderer single --opt bake','--diag bad','--diag','--opt typo','--opt sun --sets 2','--opt bake --lights 0','--opt sky --scene city','--range wrong','--scene other','--size 42','--frames 0','--preset custom','--repeats 21','--preset 1','--sets 3','--bias 16','--mode 1920x1080','--lights 6','--perspective 10','--particles 500','--budget -1','--width 1']:
+invalid_args=['--renderer','--renderer fake','--renderer single --scene deep','--renderer single --preset 8','--renderer single --format rgb565','--renderer single --size 128','--renderer hybrid --mips off','--renderer hybrid --lights 3','--renderer single --opt bake','--diag bad','--diag','--opt typo','--opt sun --sets 2','--opt bake --lights 0','--opt sky --scene city','--range wrong','--scene other','--size 42','--frames 0','--preset custom','--repeats 21','--preset 1','--sets 3','--bias 16','--mode 1920x1080','--lights 6','--perspective 10','--particles 500','--budget -1','--width 1']
+for arg in invalid_args:
  run('--plan '+arg,2)
 for name in ['accelerated','showcase']:
  assert plan('--renderer '+name)[4]<4194304
 assert plan('--diag replay --frames 72 --renderer accelerated')==plan('--renderer accelerated')
 assert plan('--tracebind --renderer accelerated --present blit')==plan('--renderer accelerated')
 assert plan('--renderer accelerated --checkpixels --frames 72')==plan('--renderer accelerated')
-for invalid in ['--pvs','--pvs invalid','--checkpixels','--checkpixels --renderer accelerated --mode 320x240',
+invalid_paths=['--path','--path invalid','--path live','--renderer accelerated --path packed --frames 73',
+                '--renderer accelerated --path live --pvs geometry','--pvs','--pvs invalid','--checkpixels','--checkpixels --renderer accelerated --mode 320x240',
                 '--checkpixels --renderer accelerated --frames 99','--checkpixels --renderer showcase --diag cpu',
-                '--checkpixels --renderer showcase --pvs base','--present','--present skip','--present flip --opt blit','--tracebind --diag prepare','--batch 49','--target 50','--zclear','--zclear invalid','--diag prepare --capture','--diag replay','--diag nopvs','--renderer accelerated --diag replay --frames 73','--diag live --renderer hybrid']:
+                '--checkpixels --renderer showcase --pvs base','--present','--present skip','--present flip --opt blit','--tracebind --diag prepare','--batch 49','--target 50','--zclear','--zclear invalid','--diag prepare --capture','--diag replay','--diag nopvs','--renderer accelerated --diag replay --frames 73','--diag live --renderer hybrid']
+for invalid in invalid_paths:
  run('--plan '+invalid,2)
-print('PASS',count,'settings, 50 rejection cases')
+print('PASS',count,'settings,',len(invalid_args)+len(invalid_paths),'rejection cases')
 
