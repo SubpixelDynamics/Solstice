@@ -731,14 +731,20 @@ static void project(C3D_VTCF &v,V p,float w,const Point &q){
         v.z=63500-34500*w;v.w=.5f*w;v.s=q.u*v.w;v.t=q.v*v.w;
 }
 #include "route.h"
+#include "live.h"
 static float emission=1;
 static int fastFaces,fallbackFaces;
 static inline void expandQuad(int m,C3D_VTCF *projFast){
     float eps=.45f*(width*height/307200.0f);
+    if(!partialFan&&(pathFlags&CORE)&&m!=10&&behindCore(projFast,4)){culled++;return;}
     int mask=0;
     for(int h=2;h<4;++h){
         float area=(projFast[h-1].x-projFast[0].x)*(projFast[h].y-projFast[0].y)-(projFast[h-1].y-projFast[0].y)*(projFast[h].x-projFast[0].x);
-        if(area<=-eps||area>=eps)mask|=1<<(h-2);
+        if(area<=-eps||area>=eps){
+            if((pathFlags&THIN)&&!partialFan&&area>-6&&area<6&&
+               subpixel(projFast[0],projFast[h-1],projFast[h])){culled++;continue;}
+            mask|=1<<(h-2);
+        }
     }
     // Expand the projected quad in place, after both area tests.
     if(mask==3){
@@ -858,6 +864,7 @@ template<int interior> static int emitCachedFace(const Surface &f){
     fastFaces++;
     return 1;
 }
+#include "rim.h"
 struct RingQuad {V a,b,c,d;unsigned color;};
 static RingQuad *ringWrite;
 static int smallSprite(V,V,V,V,float,unsigned,float);
@@ -891,6 +898,7 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
         col=dimRGB(col,emission);if(!col)return;
     }
     Point tmp[2][16],*q=tmp[0];int n=4,i;
+    int reuse=sharing&&(m==24||m==1);
     unsigned char clipOr=31;
     if(batchFace){
         unsigned char clipAnd=31;
@@ -900,7 +908,8 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
             q[i].p=cv->p;clipAnd=(unsigned char)(clipAnd&cv->clip);clipOr=(unsigned char)(clipOr|cv->clip);
         }
         if(clipAnd)return;
-    }else{
+    }else if(reuse)sharedRing(m,a,b,c,d,q);
+    else{
     q[0].p=camera(a);q[1].p=camera(b);q[2].p=camera(c);q[3].p=camera(d);
     }
     if(cpu)cpuPart(2);
@@ -924,7 +933,7 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
         unsigned char clipAnd=31;
         clipOr=0;
         for(i=0;i<n;++i){
-            unsigned char cp=pointClip(q[i].p);
+            unsigned char cp=reuse?BYTE(corners[i]->clipped):pointClip(q[i].p);
             clipAnd=(unsigned char)(clipAnd&cp);clipOr=(unsigned char)(clipOr|cp);
         }
         if(clipAnd)return;
@@ -999,7 +1008,10 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     float invUs=lm?1.0f/us:0.0f,invVs=lm?1.0f/vs:0.0f;
     for(i=0;i<n;++i){
         C3D_VTCF &v=proj[i];V p=q[i].p;float w=1.0f/p.z;
-        if(!cpu)project(v,p,w,q[i]);
+        if(reuse&&intact){
+            const Endpoint &e=*corners[i];
+            v.x=e.x;v.y=e.y;v.z=e.z;v.w=e.w;v.s=q[i].u*e.w;v.t=q[i].v*e.w;
+        }else if(!cpu)project(v,p,w,q[i]);
         float fade=.74f*clamp((p.z-12.0f)*(1.0f/55.0f));
         v.r=red;v.g=green;v.b=blue;
         if(lit){
@@ -1041,10 +1053,21 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
 #endif
     if((tune&OCC)&&hidden(proj,n,m))return;
     if(direct){expandQuad(m,proj);return;}
+    if((pathFlags&CORE)&&!partialFan&&m!=10&&behindCore(proj,n)){culled++;return;}
+    // Store a clipped polygon once. Each retained triangle references
+    // its center and adjacent corners, including across batch boundaries.
+    int fan=(pathFlags&FAN)&&!partialFan&&n>3&&fanUsed+n<=16384;
+    C3D_VTCF *fanBase=fanStore+fanUsed;
+    if(fan){memcpy(fanBase,proj,n*sizeof(*proj));fanUsed+=n;}
     for(i=2;i<n;++i){
         float area=(proj[i-1].x-proj[0].x)*(proj[i].y-proj[0].y)-(proj[i-1].y-proj[0].y)*(proj[i].x-proj[0].x);
         float epsilon=advanced()?.45f*(width*height/307200.f):.45f;
         if(area>-epsilon&&area<epsilon)continue;
+        if(fan){
+            void **ptr=refs[m]+count[m];C3D_VTCF *base=fanBase;
+            ptr[0]=base;ptr[1]=base+i-1;ptr[2]=base+i;count[m]+=3;
+            continue;
+        }
         if(pathFlags&DIRECT_LIST)contiguous(m,count[m],3);
         C3D_VTCF *v=list[m]+count[m];v[0]=proj[0];v[1]=proj[i-1];v[2]=proj[i];count[m]+=3;
         if(lm){
@@ -1266,6 +1289,11 @@ static void engine(){
     slab(2,0,0,32,2.6f,1.2f,2.6f);slab(1,0,1.2f,32,2.8f,.45f,2.8f);
     if(!mirror)face(27,V(-2.8f,1.66f,29.2f),V(2.8f,1.66f,29.2f),V(2.8f,1.66f,34.8f),V(-2.8f,1.66f,34.8f));
     float distO=(tune&LOD)?camera(o).z:0.0f;
+    sharing=(pathFlags&RIM)&&!mirror;
+    if(sharing){
+        bank=0;
+        for(int side=0;side<2;side++)for(int k=0;k<3;k++)rim[side][k].valid=0;
+    }
     for(int l=0;l<3;++l){
         int gi=choice[GEOM];
         if(tune&LOD){
@@ -1305,6 +1333,7 @@ static void engine(){
         }
         ringWrite=NULL;
     }
+    sharing=0;
     float a0=clockT*8.0f,ca8=C(a0),sa8=S(a0);
     for(int j=0;j<8;++j){
         float b=(j+1)*pi*.25f+a0,cb8=C(b),sb8=S(b);
@@ -1416,6 +1445,9 @@ static void cachedWorld(){
         if(code&reject){culled++;continue;}
         const Surface &f=route.face[code&FACE_ID];
         const V &a=route.point[f.index[0]].world,&b=route.point[f.index[1]].world;
+        if((pathFlags&DENSE)&&(code&INSIDE)&&!(code&8192)&&f.material<=9){
+            denseQuad(f);continue;
+        }
         switch(f.material){
             case 50:glow(a,b.x,b.y,f.tint);break;
             case 51:silk(a.x,a.y,a.z,b.x);break;
@@ -1582,6 +1614,8 @@ static void reflectedWorld(){
 }
 static int prepare(const Test *test,float time){
     blockCount=culled=fastFaces=fallbackFaces=0;emission=1;clockT=time;rich=test->effects;if(city==4)jungleTravel();else if(city==3)diveCamera();else if(city==2)flyCamera();else if(city)cityTravel();else travel();tris=overflow=mirror=0;
+    fanUsed=0;
+    if(pathFlags&CORE)crystalBound();
     if((pathFlags&POINTERS)&&!(pathFlags&DIRECT_LIST))memset(pairs,0,sizeof(pairs));
     if(pathFlags&RINGS)for(int l=0;l<3;l++)ringCache[l].segments=0;
     haloCount=0;memset(count,0,sizeof(count));
@@ -2318,7 +2352,7 @@ static void usage(void){
     puts("--tracebind");
     puts("--checkpixels");
     puts("--pvs base geometry particles both");
-    puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo indexed batch light topology materials x87 quads six seven sprint");
+    puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo indexed batch light topology materials x87 quads six seven sprint core thin rim fan dense lean rush");
     puts("--present flip blit");
     puts("--diag off sync material cpu prepare flat opaque noz nopvs live tl mesh earlysky");
     puts("--target 20 30");

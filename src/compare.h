@@ -32,14 +32,15 @@ static int compareViews(const Test *c){
     if(!ref)return error("pixel reference",0);
     int path=Vault::pathFlags,mode=Vault::visibility,saved=0,total=0,done=0;
     int againstTurbo=path&Vault::EXPERIMENTS;
-    if(againstTurbo)note("PIXEL_REFERENCE turbo");
+    int sprint=path&Vault::LIVE_TESTS;
+    if(againstTurbo)note("PIXEL_REFERENCE %s",sprint?"sprint":"turbo");
     Vault::indexedPairs=Vault::nativeQuads=0;
     cacheStates=1;
     for(int i=0;i<frames+8&&pump();i++){
         int index=i>=frames?702+i-frames:frames==72?630+i:i;
         float time=i>=frames?(i-frames+.4f)/8.f:(float)i/(frames-1);
         int changes=0;
-        Vault::pathFlags=againstTurbo?Vault::TURBO:0;
+        Vault::pathFlags=sprint?Vault::SPRINT:againstTurbo?Vault::TURBO:0;
         Vault::visibility=path?mode:0;
         if(!checkView(c,index,time,ref,0,changes,saved))break;
         Vault::pathFlags=path;Vault::visibility=mode;

@@ -1,6 +1,20 @@
 SOLSTICE   /   BENCHMARK EDITION   1.9
 Five flights  |  Windows 98  |  ATI3DCIF  |  DirectDraw
 
+LOCAL DEVELOPMENT BUILD   /   LIVE5.BAT
+
+Run LIVE5.BAT for eight 72-frame Accelerated flights, three trials each.
+Use a fresh folder. Keep LOGS and CURRENT.TXT if anything stops.
+  1  Sprint reference      2  Core     moving crystal occlusion
+  3  Thin     sample gaps  4  Rim      shared ring projections
+  5  Fan      clipped fans 6  Dense    interior static faces
+  7  Lean     Rim + Fan + Dense
+  8  Rush     all five
+Flights 2-8 check 80 views against Sprint before timing. For a long run
+use BENCH.EXE --renderer accelerated --present blit --frames 630
+with --profile --path rush --checkpixels on the same line.
+These experimental paths are opt-in. TEST19.BAT still compares to Turbo.
+
 START HERE   /   SUN VAULT 1.9
 
 Extract into a new writable Win98 folder with 128 MB free on disk.

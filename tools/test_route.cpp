@@ -93,7 +93,8 @@ static int checkRoute(){
 #ifdef SEAM_TEST
             // Regressions observed in the center-only compiler's CIF output.
             // The short flight starts at route index 630.
-            if(k!=18&&k!=422&&k!=554&&k!=696)continue;
+            // Live subpixel regression at (252,279) in both first views.
+            if(k!=0&&k!=18&&k!=422&&k!=554&&k!=630&&k!=696)continue;
 #endif
             float time=k<630?k/629.f:k<702?(k-630)/71.f:(k-702+.4f)/8;
             frameIndex=k;diagnostic=LIVE;
@@ -181,6 +182,28 @@ static int checkRoute(){
                     }
                 }
             }
+            // The pointer-resolved Sprint reference matched baseline above.
+            // Expand the new paths only in this audit, after preparation.
+            const int live[]={RIM,FAN,DENSE,RIM|FAN|DENSE,CORE,THIN,LIVE_TESTS};
+            for(int v=0;v<7;v++){
+                pathFlags=SPRINT|live[v];
+                if(!prepare(cases,time))return 35;
+                for(m=0;m<28;m++){
+                    static C3D_VTCF expanded[12288];
+                    for(int q=0;q<count[m];q++)expanded[q]=*logicalVertex(m,q);
+                    if(v<4){
+                        if(count[m]!=counts[m]||memcmp(expanded,baseline[m],sizeof(*expanded)*count[m]))return 36;
+                    }else memcpy(list[m],expanded,sizeof(*expanded)*count[m]);
+                }
+                if(v>=4){
+                    if(v==6){
+                        raster();
+                        if(memcmp(reference,depth,sizeof(depth)))return 37;
+                    }
+                    raster(1);
+                    omittedStatic=oldStatic;omittedFX=oldFX;
+                }
+            }
             pathFlags=0;
         }
         printf("additional triangles culled=%d\n",extra);
@@ -191,7 +214,7 @@ static int checkRoute(){
     }
     if(different)return 9;
 #ifdef SEAM_TEST
-    printf("Quarter-pixel seam checks passed at indices 18, 422, 554, 696.\n");
+    printf("Quarter-pixel seam checks passed at indices 0, 18, 422, 554, 630, 696.\n");
     return 0;
 #endif
     if(!QueryPerformanceFrequency(&frequency))return 20;
