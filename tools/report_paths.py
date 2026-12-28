@@ -31,14 +31,18 @@ def analyze(folder):
     pack=re.search(r'PACKED views=(\d+) raw_bytes=(\d+) packed_bytes=(\d+) setup_ms=([.\d]+) roundtrip=ok',log)
     if path=='packed' and (not pack or int(pack[1])!=n+8):
         raise ValueError(f'{folder}: invalid replay')
+    compact=re.search(r'COMPACT commands=(\d+) setup_ms=([.\d]+)',log)
+    if path in ('compact','turbo') and not compact:
+        raise ValueError(f'{folder}: missing command list')
     return [folder.name,opts['renderer'],opts['range'],opts['particles'],opts['present'],path,n,len(fps),
             statistics.median(fps),round(statistics.median(times),4),
             round(statistics.mean(float(row[4]) for row in frames),2),
-            check[1] if check else '',check[3] if check else '',*(pack.groups()[1:] if pack else ('','',''))]
+            check[1] if check else '',check[3] if check else '',*(pack.groups()[1:3] if pack else ('','')),
+            pack[4] if pack else compact[2] if compact else '',compact[1] if compact else '']
 
 if __name__=='__main__':
     output=csv.writer(sys.stdout,lineterminator='\n')
-    output.writerow('folder renderer range particles present path frames trials median_fps prepare_ms triangles checked saved raw_bytes packed_bytes setup_ms'.split())
+    output.writerow('folder renderer range particles present path frames trials median_fps prepare_ms triangles checked saved raw_bytes packed_bytes setup_ms commands'.split())
     for p in sorted(Path(sys.argv[1]).glob('*/RUN.LOG')):
         if 'OPTION --path ' in p.read_text(errors='replace'):
             output.writerow(analyze(p.parent))

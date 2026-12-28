@@ -83,6 +83,7 @@ static int checkRoute(){
     unsigned h=2166136261u;
     for(unsigned i=0;i<n;i++)h=(h^((BYTE*)&route)[i])*16777619u;
     if(h!=ROUTE_HASH)return 2;
+    if(!compactRoute())return 29;
     makeCases();preset(0);choice[REFLECT]=1;tune=LATE|SUN|TEX|CLEARZ|LOD;
     int different=0;
     for(renderer=3;renderer<=4;renderer++)for(extended=0;extended<=1;extended++){
@@ -139,6 +140,24 @@ static int checkRoute(){
             if(memcmp(reference,depth,sizeof(depth)))return 27;
             extra+=omittedStatic-oldStatic+omittedFX-oldFX;
             omittedStatic=oldStatic;omittedFX=oldFX;
+            // These paths must replace computation only. Keep vertex order,
+            // all x87 rounding points and even the clipped UVs identical.
+            for(m=0;m<28;m++){
+                counts[m]=count[m];memcpy(baseline[m],list[m],sizeof(C3D_VTCF)*count[m]);
+            }
+            const int modes[]={ALL_LIVE|INTERIOR,ALL_LIVE|EMPTY_MIRROR,
+                ALL_LIVE|INTERIOR|EDGE_PLANES,ALL_LIVE|COMPACT,TURBO};
+            for(int j=0;j<5;j++){
+                pathFlags=modes[j];
+                if(!prepare(cases,time))return 30;
+                for(m=0;m<28;m++){
+                    if(counts[m]!=count[m]||memcmp(list[m],baseline[m],sizeof(C3D_VTCF)*count[m])){
+                        printf("stream mismatch flags=%d renderer=%d extended=%d view=%d material=%d\n",
+                               pathFlags,renderer,extended,k,m);
+                        return 31;
+                    }
+                }
+            }
             pathFlags=0;
         }
         printf("additional triangles culled=%d\n",extra);

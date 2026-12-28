@@ -2,6 +2,7 @@
 // Keep the least favorable depth from the continuous projection, the
 // integer sample grid and two quarter-pixel setup conventions.
 static float fineZ[480][640];
+static BYTE finePlanes[8192];
 static int fineStart[8192],fineEnd[8192],fineCount,extraFaces,extraMotes,emptyMotes;
 static float field[480][640];
 static int firstSample(float x){
@@ -96,17 +97,20 @@ static void bakeReflection(int m,V a,V b,V c,V d,unsigned col,float us,float vs,
     bakingMirror=0;
     face(m,a,b,c,d,col,us,vs,du,dv);
     bakingMirror=1;
+    // Empty even at the compiler's finer area threshold. Keep separate
+    // from depth rejections so either change can be measured in isolation.
+    if(before==count[m])route.emptyMirror[extended][frameIndex][idx>>3]|=BYTE(1<<(idx&7));
     if(before<count[m]&&hiddenFan(list[m]+before,count[m]-before))
         route.reflection[extended][frameIndex][idx>>3]|=BYTE(1<<(idx&7));
 }
 static void finePass(int k){
-    int first=route.start[extended][k],partial=0;
+    int first=route.start[extended][k],partial=0,edges=0;
     memset(fineZ,0,sizeof(fineZ));
     int j;
     for(int mode=0;mode<4;mode++){
         memset(field,0x7f,sizeof(field));
         for(j=0;j<fineCount;j++){
-            int m=route.face[route.step[first+j]&8191].material;
+            int m=route.face[route.step[first+j]&FACE_ID].material;
             for(int i=fineStart[j];i<fineEnd[j];i+=3)deposit(list[m]+i,mode);
         }
         for(int y=0;y<480;y++)for(int x=0;x<640;x++)
@@ -115,10 +119,14 @@ static void finePass(int k){
     for(j=0;j<fineCount;j++){
         if(fineEnd[j]==fineStart[j])continue;
         WORD &code=route.step[first+j];
-        int m=route.face[code&8191].material;
+        int m=route.face[code&FACE_ID].material;
         if(hiddenFan(list[m]+fineStart[j],fineEnd[j]-fineStart[j])){
             code|=16384;extraFaces++;
         }else{
+            if(!(code&INSIDE)){
+                if(edges>=128)exit(16);
+                route.planes[extended][k][edges++]=finePlanes[j];
+            }
             int n=(fineEnd[j]-fineStart[j])/3,bits=0;
             if(n<2||n>4)continue;
             for(int i=0;i<n;i++)if(behind(list[m]+fineStart[j]+3*i))bits|=1<<i;

@@ -749,14 +749,16 @@ static inline void expandQuad(int m,C3D_VTCF *projFast){
         count[m]+=3;
     }
 }
-static int emitCachedFace(const Surface &f){
+template<int interior> static int emitCachedFace(const Surface &f){
     if(cpu)cpuPart(CPU_CACHE);
-    const Cached *cv0=cachedIndex(f.index[0]),*cv1=cachedIndex(f.index[1]);
-    const Cached *cv2=cachedIndex(f.index[2]),*cv3=cachedIndex(f.index[3]);
+    const Cached *cv0=cachedIndex<interior>(f.index[0]),*cv1=cachedIndex<interior>(f.index[1]);
+    const Cached *cv2=cachedIndex<interior>(f.index[2]),*cv3=cachedIndex<interior>(f.index[3]);
     if(cpu)cpuPart(2);
-    unsigned char cAnd=(unsigned char)(cv0->clip&cv1->clip&cv2->clip&cv3->clip);
-    if(cAnd){if(cpu){cpu->faces++;cpuPart(0);}fastFaces++;return 1;}
-    if(cv0->clip|cv1->clip|cv2->clip|cv3->clip){if(cpu)cpuPart(0);fallbackFaces++;return 0;}
+    if(!interior){
+        unsigned char cAnd=(unsigned char)(cv0->clip&cv1->clip&cv2->clip&cv3->clip);
+        if(cAnd){if(cpu){cpu->faces++;cpuPart(0);}fastFaces++;return 1;}
+        if(cv0->clip|cv1->clip|cv2->clip|cv3->clip){if(cpu)cpuPart(0);fallbackFaces++;return 0;}
+    }
     int m=f.material;
     if(renderer==4){
         const V &a=route.point[f.index[0]].world;
@@ -828,9 +830,10 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
         ringWrite->a=a;ringWrite->b=b;ringWrite->c=c;ringWrite->d=d;
         ringWrite->color=col;ringWrite++;
     }
-    if(mirrorMask){
+    if(mirrorMask||emptyMask){
         int ordinal=mirrorOrdinal++;
-        if(ordinal<256&&(mirrorMask[ordinal>>3]&(1<<(ordinal&7)))){culled++;return;}
+        if(ordinal<256&&(((mirrorMask?mirrorMask[ordinal>>3]:0)|
+                          (emptyMask?emptyMask[ordinal>>3]:0))&(1<<(ordinal&7)))){culled++;return;}
     }
 #endif
     FaceClock timer(batchFace!=NULL);
@@ -852,7 +855,7 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
         unsigned char clipAnd=31;
         clipOr=0;
         for(i=0;i<4;i++){
-            const Cached *cv=cachedIndex(batchFace->index[i]);
+            const Cached *cv=cachedIndex<0>(batchFace->index[i]);
             q[i].p=cv->p;clipAnd=(unsigned char)(clipAnd&cv->clip);clipOr=(unsigned char)(clipOr|cv->clip);
         }
         if(clipAnd)return;
@@ -889,10 +892,15 @@ static void face(int m,V a,V b,V c,V d,unsigned col=0xffffff,float us=1,float vs
     if(clipOr){
         for(int s=0;s<5;++s){
             // Once clipped, recheck generated vertices for roundoff at corners.
-            if(intact&&!(clipOr&(1<<s)))continue;
+            // A compiled mask includes every plane that clipped a generated
+            // corner, in the same order as the complete five-plane walk.
+            if(activePlanes?!(activePlanes&(1<<s)):(intact&&!(clipOr&(1<<s))))continue;
             float distances[16];int inside=0;
             for(i=0;i<n;++i){distances[i]=plane(q[i].p,s);if(distances[i]>=0)inside++;}
             if(!inside)return;if(inside==n)continue;
+#ifdef ROUTE_COMPILER
+            recordedPlanes|=1<<s;
+#endif
             intact=0;
             Point *dst=q==tmp[0]?tmp[1]:tmp[0];int k=0;
             for(i=0;i<n;++i){
@@ -1341,11 +1349,17 @@ static void cachedWorld(){
     int reject=diagnostic==NO_PVS?0:32768;
     if(reject&&width==640&&height==480&&diagnostic!=NO_Z&&(visibility&1))reject|=16384;
     int *index=route.start[extended];
+    if((pathFlags&COMPACT)&&reject==0xc000){
+        int *shorter=compactStart[extended];
+        culled+=(index[frameIndex+1]-index[frameIndex])-(shorter[frameIndex+1]-shorter[frameIndex]);
+        index=shorter;reject=0;
+    }
+    const BYTE *planes=route.planes[extended][frameIndex];
     const BYTE *partial=route.partial[extended][frameIndex];
     for(int i=index[frameIndex];i<index[frameIndex+1];i++){
         int code=route.step[i];
         if(code&reject){culled++;continue;}
-        const Surface &f=route.face[code&8191];
+        const Surface &f=route.face[code&FACE_ID];
         const V &a=route.point[f.index[0]].world,&b=route.point[f.index[1]].world;
         switch(f.material){
             case 50:glow(a,b.x,b.y,f.tint);break;
@@ -1362,11 +1376,14 @@ static void cachedWorld(){
                     }
                     start=count[m];
                 }
-                if(!emitCachedFace(f)){
+                // Interior commands never need plane tests. Send boundary
+                // faces directly to the clipper to avoid a second cache walk.
+                if((pathFlags&INTERIOR)?(!(code&INSIDE)||!emitCachedFace<1>(f)):!emitCachedFace<0>(f)){
+                    if(pathFlags&EDGE_PLANES)activePlanes=*planes++;
                     batchFace=&f;
                     face(f.material,a,b,route.point[f.index[2]].world,route.point[f.index[3]].world,
                          f.tint,f.us,f.vs,f.du,f.dv);
-                    batchFace=NULL;
+                    batchFace=NULL;activePlanes=0;
                 }
                 if(mask&&count[m]-start==3*(mask>>4)){
                     int dst=start;
@@ -1513,8 +1530,9 @@ static int prepare(const Test *test,float time){
     if((city<2||city==4)&&choice[REFLECT]){mirror=1;if(city==4)jungle();else if(city)metropolis();else if(choice[REFLECT]==2&&!renderer)world();else{
         mirrorOrdinal=0;
         mirrorMask=(pathFlags&MIRROR_MASK)&&frameIndex>=0?route.reflection[extended][frameIndex]:NULL;
+        emptyMask=(pathFlags&EMPTY_MIRROR)&&frameIndex>=0?route.emptyMirror[extended][frameIndex]:NULL;
         reflectedWorld();
-        mirrorMask=NULL;
+        mirrorMask=emptyMask=NULL;
     }mirror=0;}
     if(city==4)jungle();else if(city==2)skyway();else if(city==3)trench();else if(city)metropolis();else if(advanced()&&frameIndex>=0&&diagnostic!=LIVE)cachedWorld();else world();
     for(int j=0;j<haloCount;j++){
@@ -2216,7 +2234,7 @@ static void usage(void){
     puts("--tracebind");
     puts("--checkpixels");
     puts("--pvs base geometry particles both");
-    puts("--path base triangles reflections rings sprites live packed");
+    puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo");
     puts("--present flip blit");
     puts("--diag off sync material cpu prepare flat opaque noz nopvs live tl mesh earlysky");
     puts("--target 20 30");

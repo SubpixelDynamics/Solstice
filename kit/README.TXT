@@ -1,6 +1,18 @@
 SOLSTICE   /   BENCHMARK EDITION   1.8-dev
 Five flights  |  Windows 98  |  ATI3DCIF  |  DirectDraw
 
+CLIP.BAT tests seven real-time modes on the short Accelerated flight.
+It runs three timed trials per mode. Keep the entire LOGS directory.
+base and live provide the reference points. The remaining modes add
+these changes to live, with no precomputed vertex playback.
+  interior    skip plane tests for faces completely inside the view
+  edges       interior plus the ordered clipping planes for boundary faces
+  mirror      skip reflected faces that produce no triangles
+  compact     filter the command list once at load time
+  turbo       combine edges, mirror and compact
+Only the recorded Sun Vault camera positions support these shortcuts.
+Use the same settings described below for --path. A mismatch stops the batch.
+
 PATHS.BAT runs seven 72-frame Accelerated tests at 640x480 with blit.
 Keep the entire LOGS folder. The default --path base uses the previous
 renderer. triangles and reflections remove occluded geometry. rings

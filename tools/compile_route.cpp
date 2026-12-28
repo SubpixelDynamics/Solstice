@@ -39,7 +39,7 @@ static void recordFace(int m,V a,V b,V c,V d,unsigned col,float us,float vs,floa
     unsigned h=key(&f,sizeof(f))&32767;
     while(hashes[h]&&memcmp(&f,&route.face[hashes[h]-1],sizeof(f)))h=(h+1)&32767;
     if(!hashes[h]){
-        if(route.faces>=8192)exit(11);
+        if(route.faces>=INSIDE)exit(11);
         route.face[route.faces]=f;hashes[h]=++route.faces;
     }
     if(fineCount>=8192)exit(13);
@@ -47,10 +47,15 @@ static void recordFace(int m,V a,V b,V c,V d,unsigned col,float us,float vs,floa
     int skip=0;
     if(m<28){
         compiling=0;
-        int before=count[m];
+        int before=count[m];recordedPlanes=0;
         face(m,a,b,c,d,col,us,vs,du,dv);
+        finePlanes[fineCount]=BYTE(recordedPlanes);
         if(before==count[m])skip=32768;
-        else {fineStart[fineCount]=before;fineEnd[fineCount]=count[m];}
+        else {
+            fineStart[fineCount]=before;fineEnd[fineCount]=count[m];
+            if(!(pointClip(camera(a))|pointClip(camera(b))|pointClip(camera(c))|pointClip(camera(d))))
+                skip=INSIDE;
+        }
         compiling=1;
     }
     fineCount++;
