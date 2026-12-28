@@ -5,7 +5,7 @@ enum LiveExperiment {
     LIVE_TESTS=CORE|THIN|RIM|FAN|DENSE,
     LEAN=SPRINT|RIM|FAN|DENSE,
     TRIM=1<<22, WELD=1<<23,
-    SUBMISSION=TRIM|WELD
+    SUBMISSION=TRIM|WELD, SWIFT=LEAN|SUBMISSION, SKY_SPANS=1<<24
 };
 struct CrystalBound { float x,y,r2,z; };
 static CrystalBound core;

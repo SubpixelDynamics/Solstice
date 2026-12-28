@@ -1679,11 +1679,16 @@ static int sky(float offset){
     int used=0;
     for(int top=0;top<15;){
         int end=top+1;
-        while(end<15&&mask[end]==mask[top])end++;
+        // Preserve Swift's exact visible rectangle boundaries and UVs.
+        const unsigned row=mask[top]&0xfffffu;
+        unsigned skip=(pathFlags&SKY_SPANS)?mask[top]>>20:0;
+        while(end<15&&(mask[end]&0xfffffu)==row)end++;
         for(int x=0;x<20;){
             if(mask[top]&(1u<<x)){x++;continue;}
             int right=x+1;
             while(right<20&&!(mask[top]&(1u<<right)))right++;
+            int hiddenSpan=skip&1;skip>>=1;
+            if(hiddenSpan){x=right;continue;}
             quad(vertices+used,x*32.f,top*32.f,right*32.f,end*32.f,64000,0xffffff,255,1,1);
             for(int j=0;j<6;j++){
                 C3D_VTCF &p=vertices[used];p.s=offset+.26f*(p.x/640);p.t=t+.48f*(p.y/480);
@@ -1693,6 +1698,7 @@ static int sky(float offset){
         }
         top=end;
     }
+    if(!used)return 1;
     trackMaterial(0,0,0);tris+=used/3;
     if(!state(C3D_ERS_TMAP_SELECT,&pool[bankIndex(0)].handle))return 0;
     for(int first=0;first<used;first+=batchSize)if(!submit(first,min(batchSize,used-first)))return 0;
@@ -2408,7 +2414,7 @@ static void usage(void){
     for(int f=1;fillNames[f];f++)printf(" %s",fillNames[f]);
     puts("");
     puts("--pvs base geometry particles both");
-    puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo indexed batch light topology materials x87 quads six seven sprint core thin rim fan dense lean rush trim weld swift");
+    puts("--path base triangles reflections rings sprites live packed interior mirror edges compact turbo indexed batch light topology materials x87 quads six seven sprint core thin rim fan dense lean rush trim weld swift dawn");
     puts("--present flip blit");
     puts("--diag off sync material cpu prepare flat opaque noz nopvs live tl mesh earlysky");
     puts("--target 20 30");

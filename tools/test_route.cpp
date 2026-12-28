@@ -77,6 +77,30 @@ static void raster(int audit=0){
         if(audit&&kept!=count[m])exit(21);
     }
 }
+// Check skipped rectangles against the final depth buffer, independently
+// of the offline occlusion compiler. Sky uses LEQUAL at depth 64000.
+static void checkSky(){
+    const unsigned *m=route.sky[extended][frameIndex];
+    const int tile=32/sampleStep;
+    for(int row=0;row<15;row++){
+        unsigned skip=m[row]>>20;
+        if(!skip)continue;
+        int end=row+1;
+        while(end<15&&!((m[end]^m[row])&0xfffff))end++;
+        for(int col=0;col<20;){
+            if(m[row]&(1<<col)){col++;continue;}
+            int right=col+1;
+            while(right<20&&!(m[row]&(1<<right)))right++;
+            if(skip&1)for(int y=row*tile;y<end*tile;y++)for(int x=col*tile;x<right*tile;x++){
+                if(depth[y][x]>=64000){
+                    printf("visible sky omission frame=%d x=%d y=%d\n",frameIndex,x,y);exit(38);
+                }
+            }
+            skip>>=1;col=right;
+        }
+        if(skip)exit(39);
+    }
+}
 static int checkRoute(){
     FILE *f=fopen("assets/ROUTE.DAT","rb");if(!f)return 1;
     size_t n=fread(&route,1,sizeof(route),f);fclose(f);
@@ -123,7 +147,7 @@ static int checkRoute(){
                 if(count[m]&&!active[m==27?23:m])return 8;
                 total+=counts[m]/3;saved+=(counts[m]-count[m])/3;
             }
-            raster();raster(1);
+            raster();raster(1);checkSky();
             if(memcmp(reference,depth,sizeof(depth))){
                 if(different<4)printf("depth mismatch at %d\n",k);
                 different++;

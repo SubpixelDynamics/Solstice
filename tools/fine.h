@@ -103,6 +103,34 @@ static void bakeReflection(int m,V a,V b,V c,V d,unsigned col,float us,float vs,
     if(before<count[m]&&hiddenFan(list[m]+before,count[m]-before))
         route.reflection[extended][frameIndex][idx>>3]|=BYTE(1<<(idx&7));
 }
+// The low 20 bits retain the original sky rectangles and their UVs.
+// At most ten disjoint spans can exist per row. In the high bits of
+// each band head, flag entire spans behind the static opaque union.
+// Use all four setup grids and guard exposed edges by two pixels.
+static int skyBefore,skyAfter,spanCount,spanSkip;
+static void fineSky(int k){
+    unsigned *mask=route.sky[extended][k];
+    for(int top=0;top<15;){
+        int end=top+1;
+        while(end<15&&mask[end]==mask[top])end++;
+        int span=0;
+        for(int x=0;x<20;){
+            if(mask[top]&(1u<<x)){x++;continue;}
+            int right=x+1;
+            while(right<20&&!(mask[top]&(1u<<right)))right++;
+            int hide=1;
+            for(int v=max(0,32*top-2);hide&&v<min(480,32*end+2);v++)
+                for(int u=max(0,32*x-2);u<min(640,32*right+2);u++)
+                    if(fineZ[v][u]>=63968.f){hide=0;break;}
+            int cells=(right-x)*(end-top);
+            spanCount++;skyBefore+=cells;
+            if(hide){mask[top]|=1u<<(20+span);spanSkip++;}
+            else skyAfter+=cells;
+            span++;x=right;
+        }
+        top=end;
+    }
+}
 static void finePass(int k){
     int first=route.start[extended][k],partial=0,edges=0;
     memset(fineZ,0,sizeof(fineZ));
@@ -116,6 +144,7 @@ static void finePass(int k){
         for(int y=0;y<480;y++)for(int x=0;x<640;x++)
             if(field[y][x]>fineZ[y][x])fineZ[y][x]=field[y][x];
     }
+    fineSky(k);
     for(j=0;j<fineCount;j++){
         if(fineEnd[j]==fineStart[j])continue;
         WORD &code=route.step[first+j];

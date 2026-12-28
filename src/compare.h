@@ -47,13 +47,14 @@ static int compareViews(const Test *c){
     if(!ref)return error("pixel reference",0);
     int path=Vault::pathFlags,mode=Vault::visibility,saved=0,total=0,done=0;
     int againstTurbo=path&Vault::EXPERIMENTS;
+    int dawn=path&Vault::SKY_SPANS;
     int lean=path&Vault::SUBMISSION;
     int sprint=path&Vault::LIVE_TESTS;
     Vault::areaSum[0]=Vault::areaSum[1]=0;
     Vault::fullRejects=Vault::splitWalls=Vault::childRejects=0;
     absoluteError=0;peakError=0;
     if(selfCheck)note("PIXEL_REFERENCE self");
-    else if(fillCase)note("PIXEL_REFERENCE swift");
+    else if(fillCase||dawn)note("PIXEL_REFERENCE swift");
     else if(againstTurbo)note("PIXEL_REFERENCE %s",lean?"lean":sprint?"sprint":"turbo");
     Vault::indexedPairs=Vault::nativeQuads=0;
     cacheStates=1;
@@ -62,7 +63,7 @@ static int compareViews(const Test *c){
         float time=i>=frames?(i-frames+.4f)/8.f:(float)i/(frames-1);
         int changes=0;
         fill=selfCheck?fillCase:0;
-        Vault::pathFlags=(selfCheck||fillCase)?path:lean?Vault::LEAN:sprint?Vault::SPRINT:againstTurbo?Vault::TURBO:0;
+        Vault::pathFlags=(selfCheck||fillCase)?path:dawn?Vault::SWIFT:lean?Vault::LEAN:sprint?Vault::SPRINT:againstTurbo?Vault::TURBO:0;
         Vault::visibility=(selfCheck||path)?mode:0;
         if(!checkView(c,index,time,ref,0,changes,saved))break;
         fill=fillCase;Vault::pathFlags=path;Vault::visibility=mode;

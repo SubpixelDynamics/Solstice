@@ -8,6 +8,10 @@ Solstice is a standalone ATI3DCIF benchmark for the ATI Rage Pro. Five fixed 630
 
 ![Neon Rain at 640x480, captured in Windows 98 on an emulated 4 MB Rage Pro](docs/neon-rain.png)
 
+## Dawn sky optimization
+
+Use **FLYDAWN.BAT** for the optimized 630-frame flight or **DAWN.BAT** for the four-run physical comparison. Keep the matching executable and route file together. The existing 1.10 battery continues to use Swift. See [sky measurements](DAWN.md).
+
 ## Sun Vault 1.10
 
 Run **TEST110.BAT** in a fresh writable Win98 folder with 128 MB free. The 41 flights investigate opaque ordering, sprite coverage, wall subdivision, filtering and perspective, buffer traffic and repeatability. Each returned error is recorded before the next process starts. A hung driver can still block progress.

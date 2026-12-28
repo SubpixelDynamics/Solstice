@@ -117,7 +117,13 @@ ranges=unpack_from('<1422i',route,12)
 assert ranges[0]==0 and ranges[-1]==steps and all(a<=b for a,b in zip(ranges,ranges[1:]))
 assert ranges[710]==ranges[711]
 pos=12+1422*4
-assert max(unpack_from('<21300I',route,pos))<1<<20
+sky=unpack_from('<21300I',route,pos)
+for k,word in enumerate(sky):
+    row=word&0xfffff
+    starts=sum(not (row>>i&1) and (i==0 or (row>>(i-1)&1)) for i in range(20))
+    if k%15 and (sky[k-1]&0xfffff)==row:
+        starts=0
+    assert not (word>>(20+starts))
 pos+=21300*4+1420*56
 partial=route[pos:pos+1420*128]
 pos+=1420*(128+32+32)

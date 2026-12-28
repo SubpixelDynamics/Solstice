@@ -1,7 +1,17 @@
 SOLSTICE   /   BENCHMARK EDITION   1.10
 Five flights  |  Windows 98  |  ATI3DCIF  |  DirectDraw
 
-START HERE   /   TEST110.BAT   /   SUN VAULT
+DAWN   /   SKY OPTIMIZATION   /   DEVELOPMENT BUILD
+
+Extract to a fresh folder. Keep BENCH.EXE and ROUTE.DAT together.
+Run FLYDAWN.BAT for the optimized 630-frame Sun Vault flight.
+Run DAWN.BAT for a short comparison. It times Swift and Dawn first
+(three trials and eight captures each), then compares Swift to itself
+and Dawn to Swift. Image differences stop the affected check only.
+Keep LOGS and DAWN.TXT. A time alone does not verify the image.
+The full 1.10 battery below retains its original Swift reference.
+
+TEST110.BAT   /   SUN VAULT
 
 Extract to a fresh writable folder with 128 MB free. Use your installed
 ATI3DCIF driver. Keep the window focused and run TEST110.BAT once.

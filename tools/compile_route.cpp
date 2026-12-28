@@ -86,6 +86,7 @@ static int compile(){
     out=fopen("src/route_id.h","w");if(!out)return 4;
     fprintf(out,"#define ROUTE_HASH %uu\n",h);fclose(out);
     printf("extra faces %d occluded motes %d empty motes %d\n",extraFaces,extraMotes,emptyMotes);
+    printf("sky spans %d/%d omitted, cells %d -> %d\n",spanSkip,spanCount,skyBefore,skyAfter);
     printf("sky cells %d of %d\n",skyCells,1420*300);
     printf("%d vertices %d surfaces %d steps %d rejected\n",route.points,route.faces,route.steps,rejected);
     return 0;
